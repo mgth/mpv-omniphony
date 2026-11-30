@@ -55,7 +55,9 @@ jobs:
 
   build-linux:
     needs: resolve-libplacebo
-    runs-on: ubuntu-latest
+    # A pinned image, never ubuntu-latest: the zip is for Ubuntu 24.04 (see
+    # the check at the end of this job, and release.yml).
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5

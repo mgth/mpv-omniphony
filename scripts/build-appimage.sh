@@ -7,7 +7,9 @@
 # nowhere else — on Fedora or Arch it stops at "error while loading shared
 # libraries" (mgth/Omniphony#605). The AppImage carries that library closure
 # with it, so the host only needs glibc >= the build host's and its desktop
-# stack.
+# stack. That makes the build host the oldest distribution the AppImage runs
+# on: build it on the oldest one to support (Ubuntu 24.04 in CI), and see
+# GLIBC_MAX below.
 #
 # Usage: scripts/build-appimage.sh <mpv-build-dir> <liborender.so.N> <out.AppImage>
 #   <mpv-build-dir>  the meson build dir holding the `mpv` binary (…/_b); the
@@ -16,6 +18,8 @@
 #
 # Env: TOOLS_DIR  where the pinned linuxdeploy/appimagetool are cached
 #                 (default: build/appimage-tools)
+#      GLIBC_MAX  newest glibc symbol version anything in the image may need
+#                 (default: 2.38, the documented floor)
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -124,6 +128,27 @@ unresolved=$(find "$APPDIR/usr" -type f \( -name mpv -o -name '*.so*' \) -print0
 if [ -n "$unresolved" ]; then
     echo "!! libraries not found on the build host:" >&2
     echo "$unresolved" >&2
+    exit 1
+fi
+
+# glibc is the one library the image always takes from the host, so the
+# newest GLIBC_x.y symbol version needed by anything inside is the oldest
+# distribution it starts on. A build host newer than intended raises it
+# without any other sign: the image still passes on that host and on current
+# Fedora, and fails on the Ubuntu LTS with "version `GLIBC_2.43' not found".
+GLIBC_MAX="${GLIBC_MAX:-2.38}"
+too_new=$(find "$APPDIR/usr" -type f \( -name mpv -o -name '*.so*' \) | sort \
+    | while read -r f; do
+        v=$(objdump -T "$f" 2>/dev/null | grep -o 'GLIBC_[0-9][0-9.]*' \
+            | sed 's/^GLIBC_//' | sort -uV | tail -n1)
+        [ -n "$v" ] || continue
+        if [ "$(printf '%s\n' "$v" "$GLIBC_MAX" | sort -V | tail -n1)" != "$GLIBC_MAX" ]; then
+            echo "  GLIBC_$v  ${f#"$APPDIR/"}"
+        fi
+    done)
+if [ -n "$too_new" ]; then
+    echo "!! these need a glibc newer than $GLIBC_MAX (build host too recent?):" >&2
+    echo "$too_new" >&2
     exit 1
 fi
 
