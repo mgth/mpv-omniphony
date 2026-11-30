@@ -136,11 +136,22 @@ fi
 # distribution it starts on. A build host newer than intended raises it
 # without any other sign: the image still passes on that host and on current
 # Fedora, and fails on the Ubuntu LTS with "version `GLIBC_2.43' not found".
+# A file that cannot be inspected fails the build: taken as "needs no glibc
+# symbol", a missing or failing objdump would let any image through.
 GLIBC_MAX="${GLIBC_MAX:-2.38}"
 too_new=$(find "$APPDIR/usr" -type f \( -name mpv -o -name '*.so*' \) | sort \
     | while read -r f; do
-        v=$(objdump -T "$f" 2>/dev/null | grep -o 'GLIBC_[0-9][0-9.]*' \
-            | sed 's/^GLIBC_//' | sort -uV | tail -n1)
+        # Not an ELF file (a linker script, a text file named *.so*): nothing
+        # to check.
+        [ "$(head -c 4 "$f" | od -An -tx1 | tr -d ' \n')" = 7f454c46 ] || continue
+        if ! syms=$(objdump -T "$f" 2>&1); then
+            echo "!! objdump could not read ${f#"$APPDIR/"}:" >&2
+            echo "$syms" >&2
+            exit 1
+        fi
+        # No GLIBC import at all is a pass (grep finds nothing).
+        v=$(grep -o 'GLIBC_[0-9][0-9.]*' <<<"$syms" \
+            | sed 's/^GLIBC_//' | sort -uV | tail -n1 || true)
         [ -n "$v" ] || continue
         if [ "$(printf '%s\n' "$v" "$GLIBC_MAX" | sort -V | tail -n1)" != "$GLIBC_MAX" ]; then
             echo "  GLIBC_$v  ${f#"$APPDIR/"}"
