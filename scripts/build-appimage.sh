@@ -141,9 +141,16 @@ fi
 GLIBC_MAX="${GLIBC_MAX:-2.38}"
 too_new=$(find "$APPDIR/usr" -type f \( -name mpv -o -name '*.so*' \) | sort \
     | while read -r f; do
+        # A file whose header cannot be read is not "not an ELF": an
+        # unreadable library would skip the check below (pipefail carries
+        # head's status).
+        if ! magic=$(head -c 4 "$f" | od -An -tx1 | tr -d ' \n'); then
+            echo "!! could not read ${f#"$APPDIR/"}" >&2
+            exit 1
+        fi
         # Not an ELF file (a linker script, a text file named *.so*): nothing
         # to check.
-        [ "$(head -c 4 "$f" | od -An -tx1 | tr -d ' \n')" = 7f454c46 ] || continue
+        [ "$magic" = 7f454c46 ] || continue
         if ! syms=$(objdump -T "$f" 2>&1); then
             echo "!! objdump could not read ${f#"$APPDIR/"}:" >&2
             echo "$syms" >&2
