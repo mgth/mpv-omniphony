@@ -22,7 +22,9 @@ env:
 
 jobs:
   build-linux:
-    runs-on: ubuntu-latest
+    # A pinned image, never ubuntu-latest: the image is the oldest
+    # distribution the zip and the AppImage run on (see release.yml).
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
 

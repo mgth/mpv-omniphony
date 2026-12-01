@@ -24,7 +24,8 @@ on:
 
 jobs:
   build-mpv-master:
-    runs-on: ubuntu-latest
+    # The image the release builds on (release.yml).
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
 

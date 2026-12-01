@@ -49,7 +49,12 @@ jobs:
     # `windows_only` manual runs rebuild a Windows asset for a release that
     # already shipped; the other platforms would just burn CI time.
     if: ${{ !inputs.windows_only }}
-    runs-on: ubuntu-latest
+    # A pinned image, never ubuntu-latest: the zip links this image's sonames
+    # and the AppImage carries this image's libraries, so the image is the
+    # oldest distribution either runs on. When ubuntu-latest moved to 26.04
+    # the AppImage started to need glibc 2.43 and no longer ran on 24.04
+    # (build-appimage.sh now refuses that).
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
 

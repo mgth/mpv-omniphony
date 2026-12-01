@@ -8,7 +8,8 @@ on:
 
 jobs:
   build-mpv:
-    runs-on: ubuntu-latest
+    # The image the release builds on (release.yml).
+    runs-on: ubuntu-24.04
     env:
       MPV_TAG: v0.41.0     # the stable track's upstream base, as in mpv-fork.env
     steps:
