@@ -437,6 +437,20 @@ jobs:
           cp omniphony/omniphony-renderer/target/release/liborender.dylib \
              sysroot/usr/lib/liborender.dylib
 
+      - name: Build the head-tracker helper
+        # omniphony-tracker, the helper the engine starts for hardware head
+        # trackers (Waves Nx over Bluetooth, Sony's app over UDP). It ships
+        # next to liborender in Contents/MacOS, where the engine looks for it.
+        # Omniphony refs before the helper existed have no such crate: skipped.
+        run: |
+          if [ -f omniphony/omniphony-tracker/Cargo.toml ]; then
+            (cd omniphony/omniphony-tracker && cargo build --release --locked)
+            cp omniphony/omniphony-tracker/target/release/omniphony-tracker \
+               sysroot/usr/lib/omniphony-tracker
+          else
+            echo "omniphony-tracker not in this Omniphony ref: not bundled"
+          fi
+
       - name: mpv source (the fork's stable tag)
         run: bash scripts/mpv-source.sh stable
 
@@ -477,6 +491,17 @@ jobs:
           # loader's exe-dir candidate is Contents/MacOS), before the codesign.
           cp "$GITHUB_WORKSPACE/sysroot/usr/lib/liborender.dylib" \
              mpv-omniphony.app/Contents/MacOS/liborender.dylib
+          # The head-tracker helper, when this Omniphony ref has it, and the
+          # Bluetooth usage text macOS requires before it lets the app (and the
+          # helper it starts) use Bluetooth. Both before the codesign.
+          if [ -f "$GITHUB_WORKSPACE/sysroot/usr/lib/omniphony-tracker" ]; then
+            install -m 755 "$GITHUB_WORKSPACE/sysroot/usr/lib/omniphony-tracker" \
+               mpv-omniphony.app/Contents/MacOS/omniphony-tracker
+          fi
+          "$PB" -c "Add :NSBluetoothAlwaysUsageDescription string mpv-omniphony uses Bluetooth to read a head tracker for binaural head tracking." \
+             mpv-omniphony.app/Contents/Info.plist 2>/dev/null \
+            || "$PB" -c "Set :NSBluetoothAlwaysUsageDescription mpv-omniphony uses Bluetooth to read a head tracker for binaural head tracking." \
+             mpv-omniphony.app/Contents/Info.plist
           codesign --force --deep --sign - mpv-omniphony.app
           ./mpv-omniphony.app/Contents/MacOS/mpv --version
           ./mpv-omniphony.app/Contents/MacOS/mpv --gpu-api=help | grep -qi vulkan \
