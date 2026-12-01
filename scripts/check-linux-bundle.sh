@@ -8,13 +8,15 @@
 # the dependency prefix) can hide a missing library. It fails when:
 #  - a run path names a directory outside the bundle: the build prefix exists
 #    on the build host and would resolve there, and nowhere else;
-#  - `ldd` cannot resolve a library of `mpv` or of a bundled library. Each
+#  - `ldd` cannot resolve a library of `mpv`, of the head-tracker helper
+#    `omniphony-tracker` when the zip has one, or of a bundled library. Each
 #    bundled library is checked on its own because the loader does not apply
 #    mpv's RUNPATH to the dependencies of its dependencies;
 #  - a bundled library is passed over for a copy from elsewhere;
-#  - `mpv --version` does not start with every symbol bound (LD_BIND_NOW): a
-#    system library older than the one mpv was linked against resolves by
-#    name and only fails on the missing symbol.
+#  - `mpv --version` (and `omniphony-tracker --version`) does not start with
+#    every symbol bound (LD_BIND_NOW): a system library older than the one
+#    it was linked against resolves by name and only fails on the missing
+#    symbol.
 #
 # It cannot see a library the build host has installed and a user's machine
 # has not: the zip relies on distribution packages for those.
@@ -30,6 +32,7 @@ DIR="$(cd "$1" && pwd)"
 clean=(env -i PATH=/usr/bin:/bin LC_ALL=C)
 
 objects=("$DIR/mpv")
+[ ! -e "$DIR/omniphony-tracker" ] || objects+=("$DIR/omniphony-tracker")
 while IFS= read -r -d '' f; do objects+=("$f"); done \
     < <(find "$DIR/lib" -type f -name '*.so*' -print0 2>/dev/null | sort -z)
 
@@ -61,4 +64,8 @@ done
 version=$(cd / && "${clean[@]}" LD_BIND_NOW=1 "$DIR/mpv" --version) \
     || { echo "!! mpv --version failed" >&2; exit 1; }
 grep -m1 '^mpv ' <<<"$version"
+if [ -e "$DIR/omniphony-tracker" ]; then
+    (cd / && "${clean[@]}" LD_BIND_NOW=1 "$DIR/omniphony-tracker" --version) \
+        || { echo "!! omniphony-tracker --version failed" >&2; exit 1; }
+fi
 echo ">> ${#objects[@]} objects resolve, mpv starts"

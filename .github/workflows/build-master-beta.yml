@@ -75,13 +75,15 @@ jobs:
             libwayland-dev wayland-protocols libxkbcommon-dev \
             libasound2-dev libpipewire-0.3-dev libpulse-dev \
             libopus-dev \
-            libffi-dev libexpat1-dev
+            libffi-dev libexpat1-dev \
+            libdbus-1-dev
           # x11: libx11-dev alone is NOT enough — mpv's meson x11 feature also
           # requires xscrnsaver/xext/xpresent/xrandr, and silently disables the
           # whole X11 vo when any of them is missing (issue #59: assets shipped
           # with no windowed vo and no audio ao at all).
           # wayland: client lib + protocols + xkbcommon for vo_gpu on Wayland.
           # audio: ALSA + PipeWire + PulseAudio aos.
+          # dbus: the head-tracker helper's Bluetooth source (BlueZ over D-Bus).
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -225,6 +227,22 @@ jobs:
           Cflags: -I\${includedir}
           EOF
 
+      - name: Build the head-tracker helper
+        # omniphony-tracker, the helper the engine starts for hardware head
+        # trackers (Waves Nx over Bluetooth, Sony's app over UDP). It ships
+        # next to the `mpv` binary at the top of the zip, the first place the
+        # engine looks (the engine itself is in lib/, the second place).
+        # Omniphony refs before the helper existed have no such crate: skipped.
+        run: |
+          if [ -f omniphony/omniphony-tracker/Cargo.toml ]; then
+            (cd omniphony/omniphony-tracker && cargo build --release --locked)
+            mkdir -p sysroot/usr/bin
+            cp omniphony/omniphony-tracker/target/release/omniphony-tracker \
+               sysroot/usr/bin/omniphony-tracker
+          else
+            echo "omniphony-tracker not in this Omniphony ref: not bundled"
+          fi
+
       - name: mpv source (mpv master + the fork's master tag)
         run: |
           # On its own line: a failure must fail this step, not the next one.
@@ -292,6 +310,15 @@ jobs:
           cp sysroot/usr/lib/liborender.so.0 staging/lib/
           cp sysroot/usr/include/orender.h staging/
           cp README.md staging/
+          # The head-tracker helper, when this Omniphony ref has it: beside
+          # mpv. It links system libraries only (libdbus-1 from the
+          # distribution); mpv's run path all the same, so a library the zip
+          # also bundles resolves to the bundled copy, as check-linux-bundle.sh
+          # requires.
+          if [ -f sysroot/usr/bin/omniphony-tracker ]; then
+            install -m 755 sysroot/usr/bin/omniphony-tracker staging/omniphony-tracker
+            patchelf --set-rpath '$ORIGIN/lib' staging/omniphony-tracker
+          fi
           # Bundle every library mpv loads from the FEL prefix, whether mpv
           # needs it itself or through another library: the FEL
           # libplacebo/ffmpeg/libdovi (otherwise the zip silently falls back to
@@ -319,6 +346,12 @@ jobs:
           ls -l staging/lib
           cd staging
           zip -r "../mpv-omniphony-fel-linux-x86_64.zip" .
+          # The head-tracker helper, executable, whenever this Omniphony ref
+          # has it: a zip without it plays, but never reads a head tracker.
+          if [ -f ../omniphony/omniphony-tracker/Cargo.toml ]; then
+            [[ "$(unzip -Z ../mpv-omniphony-fel-linux-x86_64.zip omniphony-tracker)" == -rwx* ]] \
+              || { echo "!! omniphony-tracker missing from the zip" >&2; exit 1; }
+          fi
 
       # This runner is the distribution the zip is for (Ubuntu 24.04). Unpack
       # the zip away from the build tree and start it with an empty
@@ -569,6 +602,10 @@ jobs:
 
   build-liborender-windows:
     runs-on: windows-latest
+    outputs:
+      # Whether this Omniphony ref has the head-tracker helper, so the player
+      # job knows the zip must carry omniphony-tracker.exe.
+      tracker: ${{ steps.tracker.outputs.built }}
     steps:
       - name: Checkout Omniphony (renderer source)
         uses: actions/checkout@v5
@@ -596,14 +633,38 @@ jobs:
           # for its own builds (mgth/Omniphony#787), so it is repeated here.
           RUSTFLAGS: -D warnings -A dead_code -C target-feature=+crt-static
 
-      # Fails if orender.dll imports the Visual C++ runtime. The script comes
-      # with the Omniphony checkout from mgth/Omniphony#787 on; an older
-      # OMNIPHONY_REF skips the check.
-      - name: Check orender.dll needs no Visual C++ runtime
+      - name: Build the head-tracker helper
+        id: tracker
+        # omniphony-tracker.exe, the helper the engine starts for hardware
+        # head trackers (Waves Nx over Bluetooth, Sony's app over UDP). It
+        # ships next to mpv.exe and orender.dll, where the engine looks for
+        # it. Built here with MSVC like orender.dll, not in the MinGW player
+        # job. No RUSTFLAGS on this step: the crate's own .cargo/config.toml
+        # links the C runtime statically (+crt-static), and a RUSTFLAGS
+        # variable would replace it. Omniphony refs before the helper existed
+        # have no such crate: skipped.
+        shell: bash
+        run: |
+          if [ -f omniphony-tracker/Cargo.toml ]; then
+            (cd omniphony-tracker && cargo build --release --locked)
+            echo "built=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "omniphony-tracker not in this Omniphony ref: not bundled"
+            echo "built=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Fails if orender.dll (or omniphony-tracker.exe) imports the Visual C++
+      # runtime. The script comes with the Omniphony checkout from
+      # mgth/Omniphony#787 on; an older OMNIPHONY_REF skips the check.
+      - name: Check orender.dll and the helper need no Visual C++ runtime
         shell: bash
         run: |
           if [ -f scripts/check_windows_crt_imports.py ]; then
             python scripts/check_windows_crt_imports.py omniphony-renderer/target/release/orender.dll
+            if [ "${{ steps.tracker.outputs.built }}" = true ]; then
+              python scripts/check_windows_crt_imports.py \
+                omniphony-tracker/target/release/omniphony-tracker.exe
+            fi
           else
             echo "scripts/check_windows_crt_imports.py not in this Omniphony ref: check skipped"
           fi
@@ -614,6 +675,9 @@ jobs:
           New-Item -ItemType Directory -Force -Path out | Out-Null
           Copy-Item omniphony-renderer/target/release/orender.dll out/
           Copy-Item omniphony-renderer/orender_ffi/include/orender.h out/
+          if ("${{ steps.tracker.outputs.built }}" -eq "true") {
+            Copy-Item omniphony-tracker/target/release/omniphony-tracker.exe out/
+          }
 
       - uses: actions/upload-artifact@v6
         with:
@@ -841,6 +905,8 @@ jobs:
 
       - name: Package (zip, DLL-walker bundles FEL DLLs from sysroot)
         shell: bash
+        env:
+          TRACKER: ${{ needs.build-liborender-windows.outputs.tracker }}
         run: |
           SYS=/usr/x86_64-w64-mingw32
           mkdir -p staging
@@ -848,6 +914,11 @@ jobs:
           cp "$MPV_DIR/_b/mpv.com" staging/
           cp "$SYS/bin/orender.dll" staging/
           cp "$SYS/include/orender.h" staging/
+          # The head-tracker helper (built with orender.dll), when this
+          # Omniphony ref has it: next to mpv.exe, where the engine looks.
+          if [ "$TRACKER" = true ]; then
+            cp /tmp/liborender/omniphony-tracker.exe staging/
+          fi
           cp README.md staging/
           should_skip() {
             case "$1" in
@@ -874,6 +945,12 @@ jobs:
           done
           ls -la staging/
           cd staging && zip -r "../mpv-omniphony-fel-windows-x86_64.zip" .
+          # The head-tracker helper, whenever this Omniphony ref has it: a zip
+          # without it plays, but never reads a head tracker.
+          if [ "$TRACKER" = true ]; then
+            unzip -Z1 ../mpv-omniphony-fel-windows-x86_64.zip omniphony-tracker.exe >/dev/null \
+              || { echo "!! omniphony-tracker.exe missing from the zip" >&2; exit 1; }
+          fi
 
       - uses: actions/upload-artifact@v6
         with:

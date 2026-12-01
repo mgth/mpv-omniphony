@@ -11,10 +11,15 @@
 # on: build it on the oldest one to support (Ubuntu 24.04 in CI), and see
 # GLIBC_MAX below.
 #
-# Usage: scripts/build-appimage.sh <mpv-build-dir> <liborender.so.N> <out.AppImage>
+# Usage: scripts/build-appimage.sh <mpv-build-dir> <liborender.so.N> <out.AppImage> [<omniphony-tracker>]
 #   <mpv-build-dir>  the meson build dir holding the `mpv` binary (…/_b); the
 #                    desktop file and icon come from its source tree (..)
 #   <liborender.so.N> fallback engine, named after its own soname
+#   <omniphony-tracker> optional: the head-tracker helper (a file of that
+#                    name) the engine starts for hardware head trackers
+#                    (Omniphony's omniphony-tracker/). Installed in usr/bin beside
+#                    mpv, where the engine looks for it, with its libraries
+#                    deployed like mpv's. Omitted: the image has no helper.
 #
 # Env: TOOLS_DIR  where the pinned linuxdeploy/appimagetool are cached
 #                 (default: build/appimage-tools)
@@ -23,15 +28,22 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-[ $# -eq 3 ] || { sed -n '2,/^set -e/p' "$0" | sed 's/^# \{0,1\}//;$d' >&2; exit 2; }
+[ $# -eq 3 ] || [ $# -eq 4 ] || { sed -n '2,/^set -e/p' "$0" | sed 's/^# \{0,1\}//;$d' >&2; exit 2; }
 BUILD_DIR="$(cd "$1" && pwd)"
 LIBORENDER="$2"
 OUT="$(realpath -m "$3")"
+TRACKER="${4:-}"
 MPV_SRC="$(cd "$BUILD_DIR/.." && pwd)"
 TOOLS_DIR="${TOOLS_DIR:-$REPO_ROOT/build/appimage-tools}"
 
 [ -x "$BUILD_DIR/mpv" ] || { echo "!! no mpv binary in $BUILD_DIR" >&2; exit 1; }
 [ -f "$LIBORENDER" ] || { echo "!! no liborender at $LIBORENDER" >&2; exit 1; }
+if [ -n "$TRACKER" ]; then
+    [ -x "$TRACKER" ] || { echo "!! no executable head-tracker helper at $TRACKER" >&2; exit 1; }
+    # The engine looks for this exact name; linuxdeploy keeps the file's own.
+    [ "$(basename "$TRACKER")" = omniphony-tracker ] \
+        || { echo "!! the head-tracker helper must be named omniphony-tracker: $TRACKER" >&2; exit 1; }
+fi
 
 # Pinned tools. appimagetool >= 1.9 embeds the static type2 runtime, so the
 # resulting AppImage mounts through fusermount3 and does not need libfuse2 on
@@ -109,8 +121,19 @@ for l in "${FORCE[@]}"; do
     force_args+=(--library "${path:?$l not found on the build host}")
 done
 
+# The head-tracker helper is a second executable, deployed like mpv: into
+# usr/bin, its libraries into usr/lib behind the same excludelist. Besides
+# glibc it links libdbus-1 (BlueZ, for the Bluetooth tracker), which is not
+# on linuxdeploy's excludelist: it is bundled with its dependencies, like the
+# copy mpv's PulseAudio client already brings. That is safe: the D-Bus wire
+# protocol is stable, and the helper runs as a process of its own, so its
+# copy never meets a host library loaded into the same process.
+tracker_args=()
+[ -z "$TRACKER" ] || tracker_args+=(--executable "$TRACKER")
+
 "$LINUXDEPLOY" --appdir "$APPDIR" \
     --executable "$BUILD_DIR/mpv" \
+    "${tracker_args[@]}" \
     "${force_args[@]}" \
     --desktop-file "$(dirname "$APPDIR")/mpv-omniphony.desktop" \
     --icon-file "$(dirname "$APPDIR")/mpv-omniphony.svg" \
@@ -120,10 +143,14 @@ done
 # loader looks next to /proc/self/exe — usr/bin inside the mounted image —
 # after $ORENDER_LIBRARY and the Studio-deployed engine, same as the zip.
 cp "$LIBORENDER" "$APPDIR/usr/bin/$(basename "$LIBORENDER")"
+if [ -n "$TRACKER" ]; then
+    [ -x "$APPDIR/usr/bin/omniphony-tracker" ] \
+        || { echo "!! linuxdeploy did not install omniphony-tracker in usr/bin" >&2; exit 1; }
+fi
 
 # Nothing in the bundle may still point at a library that is neither bundled,
 # excluded on purpose, nor part of the base system linuxdeploy trusts.
-unresolved=$(find "$APPDIR/usr" -type f \( -name mpv -o -name '*.so*' \) -print0 \
+unresolved=$(find "$APPDIR/usr" -type f \( -name mpv -o -name omniphony-tracker -o -name '*.so*' \) -print0 \
     | xargs -0 ldd 2>/dev/null | awk '/not found/ {print $1}' | sort -u || true)
 if [ -n "$unresolved" ]; then
     echo "!! libraries not found on the build host:" >&2
@@ -139,7 +166,7 @@ fi
 # A file that cannot be inspected fails the build: taken as "needs no glibc
 # symbol", a missing or failing objdump would let any image through.
 GLIBC_MAX="${GLIBC_MAX:-2.38}"
-too_new=$(find "$APPDIR/usr" -type f \( -name mpv -o -name '*.so*' \) | sort \
+too_new=$(find "$APPDIR/usr" -type f \( -name mpv -o -name omniphony-tracker -o -name '*.so*' \) | sort \
     | while read -r f; do
         # A file whose header cannot be read is not "not an ELF": an
         # unreadable library would skip the check below (pipefail carries

@@ -7,19 +7,35 @@
 # has (glibc, X11/Wayland client libs, EGL, Vulkan loader, libva, PipeWire,
 # ALSA), then checks that: every library resolves; mpv starts; the desktop
 # video and audio backends are compiled in; the bundled ffmpeg can encode and
-# decode; and ad_orender loads the liborender shipped inside the image.
+# decode; and ad_orender loads the liborender shipped inside the image. When
+# the image carries the head-tracker helper (omniphony-tracker, beside mpv),
+# its libraries must resolve too and it must start.
 #
 # Usage: scripts/smoke-test-appimage.sh <file.AppImage> [image]
 #   image  container image to run in (default: fedora:latest)
+# Env: EXPECT_TRACKER=1  fail when the image has no head-tracker helper (set
+#                        when the Omniphony ref built has one)
 set -euo pipefail
 
 APPIMAGE="$(realpath "$1")"
 IMAGE="${2:-fedora:latest}"
+EXPECT_TRACKER="${EXPECT_TRACKER:-0}"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
 # --appimage-extract needs no FUSE (containers and CI runners have none).
 (cd "$WORK" && "$APPIMAGE" --appimage-extract >/dev/null)
+
+tracker=/app/usr/bin/omniphony-tracker
+if [ -x "$WORK/squashfs-root/usr/bin/omniphony-tracker" ]; then
+    has_tracker=1
+elif [ "$EXPECT_TRACKER" = 1 ]; then
+    echo "!! no executable usr/bin/omniphony-tracker in the AppImage" >&2
+    exit 1
+else
+    has_tracker=0
+    echo "(no head-tracker helper in this AppImage)"
+fi
 
 # One second of 5.1 tone for the decode probe below (mpv has no libavdevice,
 # so it cannot synthesise one through lavfi itself).
@@ -46,7 +62,9 @@ docker run --rm --network host -v "$WORK/squashfs-root:/app:ro" -v "$WORK:/work:
     cd /tmp
     mpv=/app/usr/bin/mpv
 
-    missing=\$(ldd \$mpv /app/usr/lib/*.so* 2>/dev/null | awk '/not found/ {print \$1}' | sort -u)
+    objs=\"\$mpv\"
+    [ $has_tracker = 0 ] || objs=\"\$objs $tracker\"
+    missing=\$(ldd \$objs /app/usr/lib/*.so* 2>/dev/null | awk '/not found/ {print \$1}' | sort -u)
     [ -z \"\$missing\" ] || { echo '!! unresolved on $IMAGE:'; echo \"\$missing\"; exit 1; }
 
     # Captured, not piped into head: pipefail would turn mpv's SIGPIPE into
@@ -73,5 +91,10 @@ docker run --rm --network host -v "$WORK/squashfs-root:/app:ro" -v "$WORK:/work:
     line=\$(grep -E 'orender: loaded liborender .*/app/usr/bin/liborender\.so\.[0-9]+ \(next to mpv\)' <<<\"\$log\") \
         || { echo '!! bundled liborender not loaded:'; echo \"\$log\" | tail -30; exit 1; }
     echo \"\$line\"
+
+    # The helper starts (no tracker is read: --version exits at once).
+    if [ $has_tracker = 1 ]; then
+        $tracker --version
+    fi
     echo '>> AppImage OK on $IMAGE'
 "
