@@ -890,7 +890,8 @@ jobs:
             **What's in each archive:** `mpv` (or `mpv.exe`), a fallback engine
             library (`liborender.so.*` / `orender.dll`), `orender.h`, the
             head-tracker helper the engine starts for hardware head trackers
-            (`omniphony-tracker` / `omniphony-tracker.exe`), plus the
+            (`omniphony-tracker` / `omniphony-tracker.exe`; only when the
+            bundled Omniphony version provides it), plus the
             bundled MinGW runtime DLLs on Windows. The live overlay is built
             into mpv itself — no script to install.
 

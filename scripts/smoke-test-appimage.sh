@@ -27,10 +27,14 @@ trap 'rm -rf "$WORK"' EXIT
 (cd "$WORK" && "$APPIMAGE" --appimage-extract >/dev/null)
 
 tracker=/app/usr/bin/omniphony-tracker
-if [ -x "$WORK/squashfs-root/usr/bin/omniphony-tracker" ]; then
+tracker_host="$WORK/squashfs-root/usr/bin/omniphony-tracker"
+if [ -f "$tracker_host" ] && [ -x "$tracker_host" ]; then
     has_tracker=1
+elif [ -e "$tracker_host" ] || [ -L "$tracker_host" ]; then
+    echo "!! usr/bin/omniphony-tracker in the AppImage is not an executable file" >&2
+    exit 1
 elif [ "$EXPECT_TRACKER" = 1 ]; then
-    echo "!! no executable usr/bin/omniphony-tracker in the AppImage" >&2
+    echo "!! no usr/bin/omniphony-tracker in the AppImage" >&2
     exit 1
 else
     has_tracker=0
