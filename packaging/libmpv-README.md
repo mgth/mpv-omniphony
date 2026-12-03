@@ -14,6 +14,9 @@ mpv.def             export list, to build an import library for MSVC
 include/mpv/*.h     client.h, render.h, render_gl.h, stream_cb.h
 include/orender.h   engine ABI header (only needed to load liborender yourself)
 orender.dll         the spatial rendering engine, loaded at runtime
+omniphony-tracker.exe  head-tracker helper the engine starts for hardware
+                    head trackers (keep it next to your .exe or orender.dll;
+                    only when the bundled Omniphony version provides it)
 *.dll               MinGW runtime + ffmpeg/libplacebo/libass/… dependencies
 ```
 

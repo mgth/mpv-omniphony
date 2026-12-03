@@ -69,13 +69,15 @@ jobs:
             libbluray-dev libdvdnav-dev libdvdread-dev \
             libx11-dev libxss-dev libxext-dev libxpresent-dev libxrandr-dev \
             libwayland-dev wayland-protocols libxkbcommon-dev \
-            libasound2-dev libpipewire-0.3-dev libpulse-dev
+            libasound2-dev libpipewire-0.3-dev libpulse-dev \
+            libdbus-1-dev
           # x11: libx11-dev alone is NOT enough — mpv's meson x11 feature also
           # requires xscrnsaver/xext/xpresent/xrandr, and silently disables the
           # whole X11 vo when any of them is missing (issue #59: the v0.4.2
           # Linux asset shipped with no windowed vo and no audio ao at all).
           # wayland: client lib + protocols + xkbcommon for vo_gpu on Wayland.
           # audio: ALSA + PipeWire + PulseAudio aos.
+          # dbus: the head-tracker helper's Bluetooth source (BlueZ over D-Bus).
 
       - name: Checkout Omniphony (renderer source)
         uses: actions/checkout@v5
@@ -113,6 +115,21 @@ jobs:
           soname=$(objdump -p "$rel/liborender.so" | awk '/SONAME/ {print $2}')
           cp "$rel/liborender.so" "staging/${soname:?no SONAME in liborender.so}"
           cp omniphony/omniphony-renderer/orender_ffi/include/orender.h staging/
+
+      - name: Build the head-tracker helper
+        # omniphony-tracker, the helper the engine starts for hardware head
+        # trackers (Waves Nx over Bluetooth, Sony's app over UDP). It ships
+        # next to mpv and the bundled liborender, where the engine looks for
+        # it. Omniphony refs before the helper existed have no such crate:
+        # skipped.
+        run: |
+          if [ -f omniphony/omniphony-tracker/Cargo.toml ]; then
+            (cd omniphony/omniphony-tracker && cargo build --release --locked)
+            install -m 755 omniphony/omniphony-tracker/target/release/omniphony-tracker \
+               staging/omniphony-tracker
+          else
+            echo "omniphony-tracker not in this Omniphony ref: not bundled"
+          fi
 
       - name: Install nv-codec-headers (CUDA hwaccel)
         run: |
@@ -173,6 +190,12 @@ jobs:
           cp README.md staging/
           cd staging
           zip -r "../mpv-omniphony-${VERSION//\//-}-linux-x86_64.zip" .
+          # The head-tracker helper, executable, whenever this Omniphony ref
+          # has it: a zip without it plays, but never reads a head tracker.
+          if [ -f ../omniphony/omniphony-tracker/Cargo.toml ]; then
+            [[ "$(unzip -Z "../mpv-omniphony-${VERSION//\//-}-linux-x86_64.zip" omniphony-tracker)" == -rwx* ]] \
+              || { echo "!! omniphony-tracker missing from the zip" >&2; exit 1; }
+          fi
 
       # The zip above links this runner's Ubuntu sonames and only runs on
       # Ubuntu 24.04 and derivatives; the AppImage carries its library closure
@@ -180,11 +203,19 @@ jobs:
       - name: Package (AppImage)
         run: |
           soname=$(ls staging/liborender.so.*)
+          # The head-tracker helper goes in usr/bin beside mpv, when this
+          # Omniphony ref has it (built above).
+          tracker=()
+          [ ! -f omniphony/omniphony-tracker/Cargo.toml ] || tracker=(staging/omniphony-tracker)
           bash scripts/build-appimage.sh "build/mpv-${MPV_TAG}/_b" "$soname" \
-            "mpv-omniphony-${VERSION//\//-}-linux-x86_64.AppImage"
+            "mpv-omniphony-${VERSION//\//-}-linux-x86_64.AppImage" "${tracker[@]}"
 
       - name: Smoke-test the AppImage on Fedora
-        run: bash scripts/smoke-test-appimage.sh mpv-omniphony-*-linux-x86_64.AppImage
+        run: |
+          # The helper must be in the image whenever this Omniphony ref has it.
+          export EXPECT_TRACKER=0
+          [ ! -f omniphony/omniphony-tracker/Cargo.toml ] || EXPECT_TRACKER=1
+          bash scripts/smoke-test-appimage.sh mpv-omniphony-*-linux-x86_64.AppImage
 
       - uses: actions/upload-artifact@v6
         with:
@@ -199,6 +230,10 @@ jobs:
   # Windows job consumes this artifact instead of a pinned prebuilt release.
   build-liborender-windows:
     runs-on: windows-latest
+    outputs:
+      # Whether this Omniphony ref has the head-tracker helper, so the player
+      # job knows the zip must carry omniphony-tracker.exe.
+      tracker: ${{ steps.tracker.outputs.built }}
     steps:
       - name: Checkout Omniphony (renderer source)
         uses: actions/checkout@v5
@@ -226,14 +261,38 @@ jobs:
           # for its own builds (mgth/Omniphony#787), so it is repeated here.
           RUSTFLAGS: -D warnings -A dead_code -C target-feature=+crt-static
 
-      # Fails if orender.dll imports the Visual C++ runtime. The script comes
-      # with the Omniphony checkout from mgth/Omniphony#787 on; an older
-      # OMNIPHONY_REF skips the check.
-      - name: Check orender.dll needs no Visual C++ runtime
+      - name: Build the head-tracker helper
+        id: tracker
+        # omniphony-tracker.exe, the helper the engine starts for hardware
+        # head trackers (Waves Nx over Bluetooth, Sony's app over UDP). It
+        # ships next to mpv.exe and orender.dll, where the engine looks for
+        # it. Built here with MSVC like orender.dll, not in the MinGW player
+        # job. No RUSTFLAGS on this step: the crate's own .cargo/config.toml
+        # links the C runtime statically (+crt-static), and a RUSTFLAGS
+        # variable would replace it. Omniphony refs before the helper existed
+        # have no such crate: skipped.
+        shell: bash
+        run: |
+          if [ -f omniphony-tracker/Cargo.toml ]; then
+            (cd omniphony-tracker && cargo build --release --locked)
+            echo "built=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "omniphony-tracker not in this Omniphony ref: not bundled"
+            echo "built=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Fails if orender.dll (or omniphony-tracker.exe) imports the Visual C++
+      # runtime. The script comes with the Omniphony checkout from
+      # mgth/Omniphony#787 on; an older OMNIPHONY_REF skips the check.
+      - name: Check orender.dll and the helper need no Visual C++ runtime
         shell: bash
         run: |
           if [ -f scripts/check_windows_crt_imports.py ]; then
             python scripts/check_windows_crt_imports.py omniphony-renderer/target/release/orender.dll
+            if [ "${{ steps.tracker.outputs.built }}" = true ]; then
+              python scripts/check_windows_crt_imports.py \
+                omniphony-tracker/target/release/omniphony-tracker.exe
+            fi
           else
             echo "scripts/check_windows_crt_imports.py not in this Omniphony ref: check skipped"
           fi
@@ -244,6 +303,9 @@ jobs:
           New-Item -ItemType Directory -Force -Path out | Out-Null
           Copy-Item omniphony-renderer/target/release/orender.dll out/
           Copy-Item omniphony-renderer/orender_ffi/include/orender.h out/
+          if ("${{ steps.tracker.outputs.built }}" -eq "true") {
+            Copy-Item omniphony-tracker/target/release/omniphony-tracker.exe out/
+          }
 
       - uses: actions/upload-artifact@v6
         with:
@@ -454,6 +516,8 @@ jobs:
           meson compile -C _b
 
       - name: Package (zip)
+        env:
+          TRACKER: ${{ needs.build-liborender-windows.outputs.tracker }}
         run: |
           SYS=/usr/x86_64-w64-mingw32
           mkdir -p staging
@@ -465,6 +529,11 @@ jobs:
           cp "build/mpv-${MPV_TAG}/_b/mpv.com" staging/
           cp /tmp/liborender/orender.dll staging/
           cp /tmp/liborender/orender.h staging/
+          # The head-tracker helper (built with orender.dll), when this
+          # Omniphony ref has it: next to mpv.exe, where the engine looks.
+          if [ "$TRACKER" = true ]; then
+            cp /tmp/liborender/omniphony-tracker.exe staging/
+          fi
           cp README.md staging/
           # Recursively follow DLL deps so transitive runtime libs (libstdc++,
           # libwinpthread, ffmpeg, etc.) are bundled. Skip Windows system DLLs.
@@ -519,10 +588,18 @@ jobs:
         run: python3 scripts/check-bundle-imports.py staging
 
       - name: Package final zip
+        env:
+          TRACKER: ${{ needs.build-liborender-windows.outputs.tracker }}
         run: |
           ls -la staging/
           cd staging
           zip -r "../mpv-omniphony-${VERSION//\//-}-windows-x86_64.zip" .
+          # The head-tracker helper, whenever this Omniphony ref has it: a zip
+          # without it plays, but never reads a head tracker.
+          if [ "$TRACKER" = true ]; then
+            unzip -Z1 "../mpv-omniphony-${VERSION//\//-}-windows-x86_64.zip" omniphony-tracker.exe >/dev/null \
+              || { echo "!! omniphony-tracker.exe missing from the zip" >&2; exit 1; }
+          fi
 
       - uses: actions/upload-artifact@v6
         with:
@@ -811,7 +888,10 @@ jobs:
             spatial audio decoder.
 
             **What's in each archive:** `mpv` (or `mpv.exe`), a fallback engine
-            library (`liborender.so.*` / `orender.dll`), `orender.h`, plus the
+            library (`liborender.so.*` / `orender.dll`), `orender.h`, the
+            head-tracker helper the engine starts for hardware head trackers
+            (`omniphony-tracker` / `omniphony-tracker.exe`; only when the
+            bundled Omniphony version provides it), plus the
             bundled MinGW runtime DLLs on Windows. The live overlay is built
             into mpv itself — no script to install.
 

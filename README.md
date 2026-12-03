@@ -52,7 +52,7 @@ mpv-fork.env            # the fork tags the builds compile (stable and master tr
 scripts/mpv-source.sh        # fetch the pinned fork tag into build/ (both tracks)
 scripts/export-patches.sh    # the fork's delta as patch series (ASIO, then orender)
 scripts/check-abi-header.sh  # the fork's vendored engine header vs. Omniphony's
-scripts/build-appimage.sh    # package a built mpv + liborender as a Linux AppImage
+scripts/build-appimage.sh    # package a built mpv + liborender (+ head-tracker helper) as a Linux AppImage
 scripts/smoke-test-appimage.sh  # run that AppImage in a Fedora container (CI gate)
 meson-options.txt       # canonical `orender` meson feature option
 packaging/PKGBUILD          # Arch package of the stable track (provides/conflicts mpv)
