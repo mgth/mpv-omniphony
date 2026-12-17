@@ -24,11 +24,26 @@
 #   CROSS_PREFIX  toolchain prefix for --cross (default: x86_64-w64-mingw32-)
 #   RUST_TARGET   cargo target for --cross (default: x86_64-pc-windows-gnu)
 #   SKIP_LIBDOVI  set to 1 to reuse a libdovi already on PKG_CONFIG_PATH
+#   DEPS_TRACK    master (default) or stable: which pins of deps-fel/pins-fel.env
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=../deps-fel/pins-fel.env
 source "$REPO_ROOT/deps-fel/pins-fel.env"
+
+# Which pins of that file to build: `master` (the default: the branches the
+# master track follows) or `stable` (the releases the stable track pins).
+DEPS_TRACK="${DEPS_TRACK:-master}"
+LIBPLACEBO_MIN=7.370
+case "$DEPS_TRACK" in
+master) ;;
+stable)
+    LIBPLACEBO_REF="$LIBPLACEBO_STABLE_REF"
+    LIBPLACEBO_MIN="$LIBPLACEBO_STABLE_MIN"
+    FFMPEG_REF="$FFMPEG_STABLE_REF"
+    ;;
+*) echo "!! DEPS_TRACK must be master or stable, not '$DEPS_TRACK'" >&2; exit 2 ;;
+esac
 
 PREFIX="${PREFIX:-$PWD/fel-prefix}"
 WORK="${WORK:-$PWD/fel-work}"
@@ -96,11 +111,13 @@ fi
 # 2. libplacebo (upstream master, PL_API_VER >= 370) — has the FEL API.
 # ---------------------------------------------------------------------------
 log "libplacebo $LIBPLACEBO_REF"
+# FETCH_HEAD, not origin/<ref>: the ref is a branch on the master track and a
+# tag on the stable one, and a tag has no remote-tracking ref.
 if [ ! -d "$WORK/libplacebo/.git" ]; then
     git clone --branch "$LIBPLACEBO_REF" --recurse-submodules "$LIBPLACEBO_URL" "$WORK/libplacebo"
 else
     git -C "$WORK/libplacebo" fetch origin "$LIBPLACEBO_REF"
-    git -C "$WORK/libplacebo" reset --hard "origin/$LIBPLACEBO_REF"
+    git -C "$WORK/libplacebo" reset --hard FETCH_HEAD
     git -C "$WORK/libplacebo" submodule update --init --recursive
 fi
 PLACEBO_SHA="$(git -C "$WORK/libplacebo" rev-parse --short HEAD)"
@@ -147,9 +164,10 @@ pl_ver="$("$PKGCONFIG" --modversion libplacebo)"
 log "libplacebo $pl_ver installed (sha=$PLACEBO_SHA)"
 # modversion 7.370 == PL_API_VER 370. pl_frame.enhancement_layer landed at 367,
 # but mpv master dropped the deprecated pl_avdovi_metadata_supported (removed at
-# 370), so it needs >= 370. Upstream master is already there. Refuse anything older.
-"$PKGCONFIG" --atleast-version=7.370 libplacebo || {
-    echo "!! libplacebo $pl_ver lacks the FEL API (need >= 7.370 / PL_API_VER 370)" >&2; exit 1; }
+# 370), so it needs >= 370. Upstream master is already there. The stable track
+# asks for what its mpv release does. Refuse anything older.
+"$PKGCONFIG" --atleast-version="$LIBPLACEBO_MIN" libplacebo || {
+    echo "!! libplacebo $pl_ver is older than $LIBPLACEBO_MIN, which the $DEPS_TRACK track needs" >&2; exit 1; }
 
 # ---------------------------------------------------------------------------
 # 2b. nv-codec-headers (ffnvcodec) — lets the ffmpeg below build NVIDIA nvdec/
@@ -178,11 +196,12 @@ log "ffmpeg $FFMPEG_REF"
 if [ ! -d "$WORK/ffmpeg/.git" ]; then
     git clone --branch "$FFMPEG_REF" "$FFMPEG_URL" "$WORK/ffmpeg"
 else
-    # We track master now, so an existing clone must re-fetch (like libplacebo
-    # above) — a bare reset would freeze it at the clone-time origin/master.
-    git -C "$WORK/ffmpeg" fetch origin "${FFMPEG_REF##*/}"
+    # An existing clone must re-fetch (like libplacebo above): a bare reset
+    # would freeze a branch at its clone-time head, and FETCH_HEAD also names
+    # a tag, which has no remote-tracking ref.
+    git -C "$WORK/ffmpeg" fetch origin "$FFMPEG_REF"
+    git -C "$WORK/ffmpeg" reset --hard -q FETCH_HEAD
 fi
-git -C "$WORK/ffmpeg" reset --hard -q "origin/${FFMPEG_REF##*/}" 2>/dev/null || true
 git -C "$WORK/ffmpeg" clean -fdx >/dev/null 2>&1 || true
 
 # libopus: the wrapper decoder must be available as a fallback next to the
@@ -235,13 +254,13 @@ fi
 cat <<EOF
 
 === FEL deps ready in: $PREFIX ===
-  libplacebo $pl_ver (master $PLACEBO_SHA, API >= 370)
+  libplacebo $pl_ver ($LIBPLACEBO_REF $PLACEBO_SHA, >= $LIBPLACEBO_MIN)
   ffmpeg     $FFMPEG_REF (dovi_split BSF + DoVi stream group, upstream)
   libdovi    $("$PKGCONFIG" --modversion dovi 2>/dev/null || echo present)
 
 Link your mpv build against it:
   export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig:\$PKG_CONFIG_PATH"
   export PATH="$PREFIX/bin:\$PATH"
-Then assemble mpv master with the fork's master tag (FEL is native there now):
-  scripts/mpv-source.sh master
+Then assemble the mpv tree of the same track:
+  scripts/mpv-source.sh $DEPS_TRACK
 EOF
