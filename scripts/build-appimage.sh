@@ -178,14 +178,36 @@ too_new=$(find "$APPDIR/usr" -type f \( -name mpv -o -name omniphony-tracker -o 
         # Not an ELF file (a linker script, a text file named *.so*): nothing
         # to check.
         [ "$magic" = 7f454c46 ] || continue
-        if ! syms=$(objdump -T "$f" 2>&1); then
+        if ! refs=$(LC_ALL=C objdump -p "$f" 2>&1); then
             echo "!! objdump could not read ${f#"$APPDIR/"}:" >&2
-            echo "$syms" >&2
+            echo "$refs" >&2
             exit 1
         fi
-        # No GLIBC import at all is a pass (grep finds nothing).
-        v=$(grep -o 'GLIBC_[0-9][0-9.]*' <<<"$syms" \
-            | sed 's/^GLIBC_//' | sort -uV | tail -n1 || true)
+        # The version references of the file, one per line as
+        # "<hash> <flags> <index> <name>". A reference flagged weak
+        # (VER_FLG_WEAK, 0x2) does not count: the linker sets it when every
+        # symbol bound to that version is a weak one, and the loader then
+        # starts the file on a glibc without the version, the symbols
+        # resolving to null. That is how Rust's standard library reaches
+        # pidfd_spawnp and pidfd_getpid (GLIBC_2.39) once the engine starts
+        # a process: it tests the address and falls back to fork/exec. Read
+        # from the symbol table instead (objdump -T), the weak import looks
+        # like a requirement and fails an image that starts on the floor.
+        # No GLIBC reference at all is a pass.
+        parsed=0 v=
+        while read -r _ flags _ name; do
+            [[ "$name" =~ ^GLIBC_[0-9][0-9.]*$ && "$flags" =~ ^0x[0-9a-f]+$ ]] || continue
+            parsed=1
+            (( flags & 2 )) && continue
+            v=$(printf '%s\n' "$v" "${name#GLIBC_}" | sort -V | tail -n1)
+        done <<<"$refs"
+        # GLIBC versions in the dump and none understood above: objdump
+        # prints them in another form, and reading that as "needs no glibc
+        # symbol" would let any image through.
+        if [ "$parsed" -eq 0 ] && grep -q 'GLIBC_[0-9]' <<<"$refs"; then
+            echo "!! could not read the glibc version references of ${f#"$APPDIR/"}" >&2
+            exit 1
+        fi
         [ -n "$v" ] || continue
         if [ "$(printf '%s\n' "$v" "$GLIBC_MAX" | sort -V | tail -n1)" != "$GLIBC_MAX" ]; then
             echo "  GLIBC_$v  ${f#"$APPDIR/"}"
