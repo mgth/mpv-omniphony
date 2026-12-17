@@ -70,7 +70,6 @@ runs:
         echo "libplacebo $(pkg-config --modversion libplacebo)"
         pkg-config --exists dovi
         ffmpeg="$GITHUB_WORKSPACE/fel-prefix/bin/ffmpeg"
-        "$ffmpeg" -hide_banner -bsfs | grep -q dovi_split
         # What Ubuntu's FFmpeg has and configure only enables on request (the
         # list of scripts/build-fel-deps.sh). Each listing is read into a
         # variable first: under pipefail, a grep that stops at its first
@@ -83,13 +82,16 @@ runs:
               || { echo "!! FFmpeg has no $name in its $kind" >&2; exit 1; }
           done
         }
+        has bsfs      dovi_split
         has decoders  libdav1d libjxl librsvg hap libzvbi_teletextdec libcodec2
         has protocols https srt sftp rist amqp zmq
         has demuxers  dash libopenmpt libgme
         # bzlib and lzma are found by configure on its own, or silently not.
-        ldd "$GITHUB_WORKSPACE"/fel-prefix/lib/libavformat.so | grep -q 'libbz2\.so' \
+        deps=$(ldd "$GITHUB_WORKSPACE"/fel-prefix/lib/libavformat.so)
+        grep -q 'libbz2\.so' <<<"$deps" \
           || { echo "!! FFmpeg was built without bzlib" >&2; exit 1; }
-        ldd "$GITHUB_WORKSPACE"/fel-prefix/lib/libavcodec.so | grep -q 'liblzma\.so' \
+        deps=$(ldd "$GITHUB_WORKSPACE"/fel-prefix/lib/libavcodec.so)
+        grep -q 'liblzma\.so' <<<"$deps" \
           || { echo "!! FFmpeg was built without lzma" >&2; exit 1; }
 
     # mpv needs wayland-client/-cursor/-scanner >= 1.23 (hard meson

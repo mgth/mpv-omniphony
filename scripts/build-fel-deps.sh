@@ -247,6 +247,11 @@ if [ "$DEPS_TRACK" = stable ]; then
                   --enable-libopenmpt --enable-libgme
                   --enable-libjxl --enable-librsvg --enable-libsnappy
                   --enable-libzvbi --enable-libcodec2)
+    elif command -v brew >/dev/null && xz_prefix=$(brew --prefix xz 2>/dev/null) \
+         && [ -f "$xz_prefix/include/lzma.h" ]; then
+        # lzma is a header check, not a pkg-config one, and Homebrew is not
+        # on Apple clang's default search path.
+        ff_args+=(--extra-cflags="-I$xz_prefix/include" --extra-ldflags="-L$xz_prefix/lib")
     fi
 fi
 if [ "$CROSS" = 1 ]; then

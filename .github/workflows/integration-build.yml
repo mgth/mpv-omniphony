@@ -123,16 +123,20 @@ jobs:
             -Dlibbluray=enabled -Ddvdnav=enabled
           meson compile -C _b
           echo "== mpv libplacebo and FFmpeg linkage =="
-          ldd _b/mpv | grep -E 'libplacebo|libavcodec'
+          # Read once into a variable: under pipefail, a grep -q that stops
+          # at its first match can fail the pipe that feeds it.
+          linked=$(ldd _b/mpv)
+          grep -E 'libplacebo|libavcodec' <<<"$linked"
           for lib in libplacebo libavcodec; do
-            ldd _b/mpv | grep -q "$DEPS_PREFIX/lib/$lib" \
+            grep -q "$DEPS_PREFIX/lib/$lib" <<<"$linked" \
               || { echo "!! mpv did not link the $lib of $DEPS_PREFIX" >&2; exit 1; }
           done
           # Built with newer Vulkan headers, but the loader must stay the
           # distribution's: neither the zip nor the AppImage bundles one.
           echo "== mpv Vulkan loader linkage =="
-          ldd _b/mpv | grep libvulkan
-          if ldd _b/mpv | grep libvulkan | grep -q "$GITHUB_WORKSPACE"; then
+          vulkan=$(grep libvulkan <<<"$linked")
+          echo "$vulkan"
+          if grep -q "$GITHUB_WORKSPACE" <<<"$vulkan"; then
             echo "!! mpv linked a Vulkan loader from the workspace, not the system one" >&2; exit 1
           fi
 
@@ -563,9 +567,12 @@ jobs:
             -Dcocoa=enabled -Dswift-build=enabled -Dvulkan=enabled
           meson compile -C _b
           echo "== mpv libplacebo and FFmpeg linkage =="
-          otool -L _b/mpv | grep -E 'libplacebo|libavcodec'
+          # Read once into a variable: under pipefail, a grep -q that stops
+          # at its first match can fail the pipe that feeds it.
+          linked=$(otool -L _b/mpv)
+          grep -E 'libplacebo|libavcodec' <<<"$linked"
           for lib in libplacebo libavcodec; do
-            otool -L _b/mpv | grep -q "$DEPS_PREFIX/lib/$lib" \
+            grep -q "$DEPS_PREFIX/lib/$lib" <<<"$linked" \
               || { echo "!! mpv did not link the $lib of $DEPS_PREFIX" >&2; exit 1; }
           done
 
