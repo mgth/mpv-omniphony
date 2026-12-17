@@ -116,14 +116,21 @@ EXCLUDES=(
 exclude_args=()
 for e in "${EXCLUDES[@]}"; do exclude_args+=(--exclude-library "$e"); done
 
-# The reverse: on linuxdeploy's excludelist, but not on every desktop (a
-# Plasma install without GTK apps has no fribidi), and self-contained — no
-# plugins, no data paths — so safe to carry.
-FORCE=(libfribidi.so.0)
+# The reverse: on linuxdeploy's excludelist, and carried all the same.
+#  - libfribidi: not on every desktop (a Plasma install without GTK apps has
+#    none), and self-contained — no plugins, no data paths.
+#  - libwayland-client: see above. linuxdeploy excludes it and not
+#    libwayland-cursor/-egl, which without this would be bundled next to the
+#    host's older libwayland-client.
+# Each is taken from where mpv's loader finds it (a dependency prefix on
+# LD_LIBRARY_PATH included), and must be one of mpv's libraries.
+FORCE=(libfribidi.so.0 libwayland-client.so.0)
+mpv_libs=$(ldd "$BUILD_DIR/mpv")
 force_args=()
 for l in "${FORCE[@]}"; do
-    path=$(ldconfig -p | awk -v l="$l" '$1 == l && /x86-64/ {print $NF; exit}')
-    force_args+=(--library "${path:?$l not found on the build host}")
+    path=$(awk -v l="$l" '$1 == l && $2 == "=>" {print $3; exit}' <<<"$mpv_libs")
+    [ -f "$path" ] || { echo "!! mpv does not load $l on the build host" >&2; exit 1; }
+    force_args+=(--library "$path")
 done
 
 # The head-tracker helper is a second executable, deployed like mpv: into
@@ -148,6 +155,10 @@ tracker_args=()
 # loader looks next to /proc/self/exe — usr/bin inside the mounted image —
 # after $ORENDER_LIBRARY and the Studio-deployed engine, same as the zip.
 cp "$LIBORENDER" "$APPDIR/usr/bin/$(basename "$LIBORENDER")"
+for l in "${FORCE[@]}"; do
+    [ -f "$APPDIR/usr/lib/$l" ] \
+        || { echo "!! linuxdeploy did not bundle $l" >&2; exit 1; }
+done
 if [ -n "$TRACKER" ]; then
     [ -x "$APPDIR/usr/bin/omniphony-tracker" ] \
         || { echo "!! linuxdeploy did not install omniphony-tracker in usr/bin" >&2; exit 1; }
