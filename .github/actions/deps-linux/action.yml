@@ -50,6 +50,43 @@ runs:
         # configured against. The package base is the pinned runner image.
         key: deps-stable-linux-${{ hashFiles('deps-fel/**', 'patches-libplacebo/**', 'scripts/build-fel-deps.sh', '.github/actions/deps-linux/action.yml') }}
 
+    # mpv requires Vulkan headers >= 1.4.309 and FFmpeg's configure switches
+    # Vulkan video decoding (--hwdec=vulkan) on only with >= 1.3.277; Noble
+    # ships 1.3.275. So this runs before FFmpeg is built: without the headers
+    # its Vulkan support is left out without a word. Only the headers are too
+    # old: the few entry points mpv takes from libvulkan.so.1 are in Noble's
+    # loader, FFmpeg resolves its own through the loader at run time, and
+    # libplacebo builds against its own vendored headers. So newer Khronos
+    # headers go in the prefix, described by a vulkan.pc whose Libs still
+    # name the distribution's loader: the binary keeps linking Noble's
+    # libvulkan1, and a symbol that loader lacks fails the link here instead
+    # of at start-up on the user's machine. Do NOT build a newer loader into
+    # the prefix. Runs on cache hits too; it only copies headers.
+    - name: Install Vulkan headers >= 1.4.309 into the prefix
+      shell: bash
+      run: |
+        PREFIX="$GITHUB_WORKSPACE/fel-prefix"
+        VK_HEADERS=1.4.363
+        cd "$RUNNER_TEMP"
+        curl -fsSL "https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/vulkan-sdk-${VK_HEADERS}.0.tar.gz" \
+          | tar xz
+        src="Vulkan-Headers-vulkan-sdk-${VK_HEADERS}.0"
+        grep -qx "#define VK_HEADER_VERSION ${VK_HEADERS##*.}" "$src/include/vulkan/vulkan_core.h"
+        rm -rf "$PREFIX/include/vulkan" "$PREFIX/include/vk_video"
+        mkdir -p "$PREFIX/include" "$PREFIX/lib/pkgconfig"
+        cp -r "$src/include/vulkan" "$src/include/vk_video" "$PREFIX/include/"
+        cat > "$PREFIX/lib/pkgconfig/vulkan.pc" <<PC
+        prefix=$PREFIX
+        includedir=\${prefix}/include
+
+        Name: Vulkan-Headers
+        Description: Vulkan headers ${VK_HEADERS} over the distribution's Vulkan loader
+        Version: ${VK_HEADERS}
+        Libs: -lvulkan
+        Cflags: -I\${includedir}
+        PC
+        PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig" pkg-config --atleast-version=1.4.309 vulkan
+
     - name: Build libdovi, libplacebo and FFmpeg at the stable pins
       if: steps.depcache.outputs.cache-hit != 'true'
       shell: bash
@@ -84,6 +121,8 @@ runs:
         }
         has bsfs      dovi_split
         has decoders  libdav1d libjxl librsvg hap libzvbi_teletextdec libcodec2
+        # Hardware decoding: each is found by configure on its own, or not.
+        has hwaccels  vaapi vulkan cuda
         has protocols https srt sftp rist amqp zmq
         has demuxers  dash libopenmpt libgme
         # bzlib and lzma are found by configure on its own, or silently not.
@@ -134,41 +173,6 @@ runs:
         meson install -C wayland-protocols-1.49/_b
         pkg-config --atleast-version="$WAYLAND" wayland-client
         pkg-config --atleast-version=1.44 wayland-protocols
-
-    # mpv requires Vulkan headers >= 1.4.309; Noble ships 1.3.275. Only the
-    # headers are too old: the few entry points mpv takes from libvulkan.so.1
-    # are in Noble's loader, and libplacebo builds against its own vendored
-    # headers. So newer Khronos headers go in the prefix, described by a
-    # vulkan.pc whose Libs still name the distribution's loader: the binary
-    # keeps linking Noble's libvulkan1, and a symbol that loader lacks fails
-    # the link here instead of at start-up on the user's machine. Do NOT build
-    # a newer loader into the prefix. After the libraries above on purpose:
-    # FFmpeg's configure auto-detects Vulkan and these headers would switch
-    # its Vulkan code on. Runs on cache hits too; it only copies headers.
-    - name: Install Vulkan headers >= 1.4.309 into the prefix
-      shell: bash
-      run: |
-        PREFIX="$GITHUB_WORKSPACE/fel-prefix"
-        VK_HEADERS=1.4.363
-        cd "$RUNNER_TEMP"
-        curl -fsSL "https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/vulkan-sdk-${VK_HEADERS}.0.tar.gz" \
-          | tar xz
-        src="Vulkan-Headers-vulkan-sdk-${VK_HEADERS}.0"
-        grep -qx "#define VK_HEADER_VERSION ${VK_HEADERS##*.}" "$src/include/vulkan/vulkan_core.h"
-        rm -rf "$PREFIX/include/vulkan" "$PREFIX/include/vk_video"
-        mkdir -p "$PREFIX/include" "$PREFIX/lib/pkgconfig"
-        cp -r "$src/include/vulkan" "$src/include/vk_video" "$PREFIX/include/"
-        cat > "$PREFIX/lib/pkgconfig/vulkan.pc" <<PC
-        prefix=$PREFIX
-        includedir=\${prefix}/include
-
-        Name: Vulkan-Headers
-        Description: Vulkan headers ${VK_HEADERS} over the distribution's Vulkan loader
-        Version: ${VK_HEADERS}
-        Libs: -lvulkan
-        Cflags: -I\${includedir}
-        PC
-        PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig" pkg-config --atleast-version=1.4.309 vulkan
 
     - name: Export DEPS_PREFIX
       shell: bash
