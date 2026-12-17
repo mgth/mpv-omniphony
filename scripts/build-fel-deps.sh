@@ -220,15 +220,34 @@ ff_args=(--prefix="$PREFIX" --enable-shared --disable-static
 [ "$MACOS" = 1 ] || ff_args+=(--enable-ffnvcodec --enable-nvdec --enable-cuvid)
 # The stable track's FFmpeg stands in for a distribution's (Ubuntu's, the
 # MinGW repository's, Homebrew's), and must not play less than those did.
-# FFmpeg's configure does not look for these libraries unless asked:
-#   libdav1d  software AV1 decoding (the native av1 decoder is hwaccel-only)
-#   gnutls    https and every other TLS protocol on Linux; Windows (schannel)
-#             and macOS (securetransport) have a TLS that configure finds
-#   libxml2   DASH manifests (Homebrew's FFmpeg has none: not on macOS)
+# FFmpeg's configure does not look for these libraries unless asked. The list
+# is every external library of those three builds that a protocol, a demuxer
+# or a decoder with no native equivalent depends on (their encoders and
+# filters are not carried: see the README):
+#   libdav1d      software AV1 decoding (the native av1 decoder is hwaccel-only)
+#   gnutls        https and every other TLS protocol on Linux; Windows
+#                 (schannel) and macOS (securetransport) have a TLS that
+#                 configure finds
+#   libxml2       DASH manifests (Homebrew's FFmpeg has none: not on macOS)
+#   libsrt, libssh                 srt://, sftp://
+#   librist, librabbitmq, libzmq   rist://, amqp://, zmq: (Ubuntu's only)
+#   libopenmpt, libgme, libmodplug tracker and game music files
+#   libjxl, librsvg, libsnappy     JPEG XL, SVG, HAP
+#   libzvbi, libcodec2             DVB teletext, Codec 2 (Ubuntu's only)
+# bzlib and lzma are found on their own when their headers are installed.
 if [ "$DEPS_TRACK" = stable ]; then
     ff_args+=(--enable-libdav1d)
-    [ "$MACOS" = 1 ] || ff_args+=(--enable-libxml2)
-    [ "$MACOS" = 1 ] || [ "$CROSS" = 1 ] || ff_args+=(--enable-gnutls)
+    if [ "$CROSS" = 1 ]; then
+        ff_args+=(--enable-libxml2 --enable-libsrt --enable-libssh
+                  --enable-libopenmpt --enable-libmodplug
+                  --enable-libjxl --enable-librsvg --enable-libsnappy)
+    elif [ "$MACOS" != 1 ]; then
+        ff_args+=(--enable-libxml2 --enable-gnutls --enable-libsrt --enable-libssh
+                  --enable-librist --enable-librabbitmq --enable-libzmq
+                  --enable-libopenmpt --enable-libgme
+                  --enable-libjxl --enable-librsvg --enable-libsnappy
+                  --enable-libzvbi --enable-libcodec2)
+    fi
 fi
 if [ "$CROSS" = 1 ]; then
     ff_args+=(--enable-cross-compile --cross-prefix="$CROSS_PREFIX"

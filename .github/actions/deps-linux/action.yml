@@ -22,13 +22,16 @@ runs:
           libwayland-dev wayland-protocols libxkbcommon-dev \
           libasound2-dev libpipewire-0.3-dev libpulse-dev \
           libopus-dev libdav1d-dev libgnutls28-dev libxml2-dev \
+          libsrt-gnutls-dev libssh-gcrypt-dev librist-dev librabbitmq-dev libzmq3-dev \
+          libopenmpt-dev libgme-dev libjxl-dev librsvg2-dev libsnappy-dev \
+          libzvbi-dev libcodec2-dev libbz2-dev liblzma-dev \
           libffi-dev libexpat1-dev \
           libdbus-1-dev
         # No libav*-dev and no libplacebo-dev: Noble's (FFmpeg 6.1, libplacebo
         # 6.338) are older than mpv needs, and installed next to the prefix
         # they could only be linked by mistake.
-        # opus, dav1d, gnutls, xml2: what the prefix's FFmpeg is configured
-        # with (scripts/build-fel-deps.sh says why).
+        # opus to liblzma-dev: what the prefix's FFmpeg is configured with
+        # (scripts/build-fel-deps.sh says why).
         # x11: libx11-dev alone is NOT enough: mpv's meson x11 feature also
         # requires xscrnsaver/xext/xpresent/xrandr, and silently disables the
         # whole X11 vo when any of them is missing (mgth/mpv-omniphony#59).
@@ -68,11 +71,26 @@ runs:
         pkg-config --exists dovi
         ffmpeg="$GITHUB_WORKSPACE/fel-prefix/bin/ffmpeg"
         "$ffmpeg" -hide_banner -bsfs | grep -q dovi_split
-        # What a distribution's FFmpeg has and configure only enables on
-        # request: software AV1, TLS, DASH.
-        "$ffmpeg" -hide_banner -decoders | grep -qw libdav1d
-        "$ffmpeg" -hide_banner -protocols | grep -qw https
-        "$ffmpeg" -hide_banner -demuxers | grep -qw dash
+        # What Ubuntu's FFmpeg has and configure only enables on request (the
+        # list of scripts/build-fel-deps.sh). Each listing is read into a
+        # variable first: under pipefail, a grep that stops at its first
+        # match can fail the pipe.
+        has() { # has <listing option> <name>...
+          local kind="$1" list name; shift
+          list=$("$ffmpeg" -hide_banner "-$kind")
+          for name in "$@"; do
+            grep -qw -- "$name" <<<"$list" \
+              || { echo "!! FFmpeg has no $name in its $kind" >&2; exit 1; }
+          done
+        }
+        has decoders  libdav1d libjxl librsvg hap libzvbi_teletextdec libcodec2
+        has protocols https srt sftp rist amqp zmq
+        has demuxers  dash libopenmpt libgme
+        # bzlib and lzma are found by configure on its own, or silently not.
+        ldd "$GITHUB_WORKSPACE"/fel-prefix/lib/libavformat.so | grep -q 'libbz2\.so' \
+          || { echo "!! FFmpeg was built without bzlib" >&2; exit 1; }
+        ldd "$GITHUB_WORKSPACE"/fel-prefix/lib/libavcodec.so | grep -q 'liblzma\.so' \
+          || { echo "!! FFmpeg was built without lzma" >&2; exit 1; }
 
     # mpv needs wayland-client/-cursor/-scanner >= 1.23 (hard meson
     # requirement) and in practice wayland-protocols >= 1.44: its meson floor

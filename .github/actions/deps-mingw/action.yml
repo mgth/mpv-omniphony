@@ -1,7 +1,8 @@
 name: Stable dependency stack (MinGW sysroot)
 description: >-
-  Cross-build (or restore) libdovi, libplacebo and FFmpeg at the stable pins of
-  deps-fel/pins-fel.env into the MinGW sysroot of the Arch container, where
+  Build libsrt, then cross-build (or restore) libdovi, libplacebo and FFmpeg at
+  the stable pins of deps-fel/pins-fel.env into the MinGW sysroot of the Arch
+  container, where
   they stand in for the mingw-w64-libplacebo and mingw-w64-ffmpeg packages (the
   packaged libplacebo is older than mpv MPV_TAG needs). Writes the meson
   cross-file sysroot/mingw-cross.ini the later steps use.
@@ -16,7 +17,13 @@ runs:
           rustup nasm \
           mingw-w64-vulkan-headers mingw-w64-vulkan-icd-loader \
           mingw-w64-shaderc mingw-w64-spirv-cross mingw-w64-lcms2 mingw-w64-zlib \
-          mingw-w64-opus mingw-w64-dav1d mingw-w64-libxml2
+          mingw-w64-opus mingw-w64-dav1d mingw-w64-libxml2 \
+          mingw-w64-libssh mingw-w64-libopenmpt mingw-w64-libmodplug \
+          mingw-w64-libjxl mingw-w64-librsvg mingw-w64-snappy mingw-w64-bzip2 \
+          mingw-w64-cmake mingw-w64-openssl
+        # ^ second and third lines: the libraries FFmpeg is configured with
+        # (scripts/build-fel-deps.sh, stable track), as the mingw-w64-ffmpeg
+        # package it replaces was. cmake and openssl are for libsrt below.
         rustup default stable
         rustup target add x86_64-pc-windows-gnu
         # The prebuilt cargo-c, not `cargo install cargo-c`: building it from
@@ -28,6 +35,42 @@ runs:
         curl -sL "https://github.com/lu-zero/cargo-c/releases/download/v${CARGOC_VER}/cargo-c-x86_64-unknown-linux-musl.tar.gz" \
           | tar -xz -C /usr/local/bin cargo-capi cargo-cbuild cargo-cinstall cargo-ctest
         command -v cargo-cinstall
+
+    # Before FFmpeg, which links it (srt://). Not cached: it is small, and it
+    # must match the libstdc++ of the day.
+    - name: Build libsrt from source (ABI-matched to our libstdc++)
+      shell: bash
+      run: |
+        # The prebuilt libsrt.dll of the MinGW repository and of MSYS2 each
+        # import C++ stdlib symbols that only their own libstdc++ exports.
+        # The rest of the bundle is compiled by this container's
+        # mingw-w64-gcc, so libsrt is rebuilt against the libstdc++ we ship.
+        SYS=/usr/x86_64-w64-mingw32
+        SRT_VER=1.5.5
+        mkdir -p "$RUNNER_TEMP/srt" && cd "$RUNNER_TEMP/srt"
+        curl -fsSLO "https://github.com/Haivision/srt/archive/refs/tags/v${SRT_VER}.tar.gz"
+        tar xzf "v${SRT_VER}.tar.gz"
+        mkdir "srt-${SRT_VER}/build" && cd "srt-${SRT_VER}/build"
+        x86_64-w64-mingw32-cmake .. \
+          -DENABLE_APPS=OFF \
+          -DENABLE_BONDING=OFF \
+          -DENABLE_STATIC=OFF \
+          -DENABLE_SHARED=ON \
+          -DCMAKE_INSTALL_PREFIX="$SYS"
+        cmake --build . -j"$(nproc)"
+        cmake --install .
+        # CMake on MinGW may install the shared library as srt.dll (no `lib`
+        # prefix): keep both names, so whichever one FFmpeg's import table
+        # ends up naming is there for the DLL walker.
+        if [ -f "$SYS/bin/srt.dll" ] && [ ! -f "$SYS/bin/libsrt.dll" ]; then
+          cp "$SYS/bin/srt.dll" "$SYS/bin/libsrt.dll"
+        fi
+        ls -la "$SYS/bin/"*srt*.dll
+        x86_64-w64-mingw32-pkg-config --exists --print-errors "srt >= 1.3.0"
+        # Must not import the symbols that crashed the prebuilt one on Windows.
+        missing=$(x86_64-w64-mingw32-objdump -p "$SYS/bin/libsrt.dll" \
+          | grep -cE "_ZNSi5seekgESt4fposIiE|_ZSt21ios_base_library_initv" || true)
+        test "$missing" -eq 0 || { echo "FAIL: libsrt still imports forbidden libstdc++ symbol(s)" >&2; exit 1; }
 
     - name: Write meson cross-file (x86_64-w64-mingw32)
       shell: bash
@@ -127,8 +170,22 @@ runs:
         bin=/usr/x86_64-w64-mingw32/bin
         imports=$(x86_64-w64-mingw32-objdump -p "$bin"/avcodec-*.dll "$bin"/avformat-*.dll | awk '/DLL Name:/ {print $3}' | sort -u)
         echo "$imports"
-        grep -qi '^libdav1d' <<<"$imports" || { echo "!! FFmpeg was configured without libdav1d" >&2; exit 1; }
-        grep -qi '^libxml2' <<<"$imports" || { echo "!! FFmpeg was configured without libxml2" >&2; exit 1; }
+        # One line per library the stable FFmpeg must link (the list of
+        # scripts/build-fel-deps.sh): a pattern for the DLL, and its name.
+        while read -r pattern name; do
+          grep -Eqi "$pattern" <<<"$imports" \
+            || { echo "!! FFmpeg was configured without $name" >&2; exit 1; }
+        done <<'LIBS'
+        ^libdav1d libdav1d
+        ^libxml2 libxml2
+        ^(lib)?srt libsrt
+        ^(lib)?ssh libssh
+        ^libopenmpt libopenmpt
+        ^libmodplug libmodplug
+        ^libjxl libjxl
+        ^librsvg librsvg
+        ^libsnappy libsnappy
+        LIBS
         # Every file a cache hit must have restored is there.
         for f in bin/dovi.dll bin/libplacebo-*.dll bin/avcodec-*.dll bin/swresample-*.dll \
                  include/libavcodec/avcodec.h include/libswresample/swresample.h \

@@ -389,52 +389,8 @@ jobs:
           # libplacebo (7.360) is older than mpv ${MPV_TAG} needs, so both are
           # cross-built into the sysroot by the next step, with libdovi.
 
-      - name: Dependency stack (libdovi, libplacebo, FFmpeg cross-built)
+      - name: Dependency stack (libsrt, libdovi, libplacebo, FFmpeg cross-built)
         uses: ./.github/actions/deps-mingw
-
-      - name: Build & install libsrt from source (ABI-matched to our libstdc++)
-        run: |
-          # Both the Martchus and the MSYS2 prebuilt libsrt.dll import C++ stdlib
-          # symbols their respective libstdc++ exports but the other doesn't.
-          # Since the rest of the bundle (mpv.exe, libavcodec, libplacebo, …) is
-          # compiled by Martchus's mingw-w64-gcc 16.1, the only fix that doesn't
-          # break some other lib is to rebuild libsrt against the exact same
-          # libstdc++ we ship. libsrt is small and its CMake build is turnkey.
-          SYS=/usr/x86_64-w64-mingw32
-          # --overwrite: the FFmpeg cross-built above already dropped an openssl
-          # (libcrypto/libssl) into $SYS, so a plain `pacman -S
-          # mingw-w64-openssl` aborts with "conflicting files" on those
-          # unowned files. Let pacman take ownership of them (ABI-compatible
-          # openssl 3.x).
-          pacman -S --noconfirm --needed --overwrite '*' \
-            mingw-w64-cmake mingw-w64-openssl
-          SRT_VER=1.5.5
-          curl -sLO "https://github.com/Haivision/srt/archive/refs/tags/v${SRT_VER}.tar.gz"
-          tar xzf "v${SRT_VER}.tar.gz"
-          cd "srt-${SRT_VER}"
-          mkdir build && cd build
-          x86_64-w64-mingw32-cmake .. \
-            -DENABLE_APPS=OFF \
-            -DENABLE_BONDING=OFF \
-            -DENABLE_STATIC=OFF \
-            -DENABLE_SHARED=ON \
-            -DCMAKE_INSTALL_PREFIX="$SYS"
-          cmake --build . -j"$(nproc)"
-          cmake --install .
-          # CMake on MinGW installs the shared lib as srt.dll (no `lib` prefix
-          # for OUTPUT_NAME=srt). avformat looks for libsrt.dll — keep both
-          # names so the linker and the runtime both find it.
-          if [ -f "$SYS/bin/srt.dll" ] && [ ! -f "$SYS/bin/libsrt.dll" ]; then
-            cp "$SYS/bin/srt.dll" "$SYS/bin/libsrt.dll"
-          fi
-          echo "libsrt rebuilt:"
-          ls -la "$SYS/bin/"*srt*.dll "$SYS/lib/"*srt* 2>/dev/null
-          # Sanity check: must not require the symbol that broke us last time.
-          missing=$(x86_64-w64-mingw32-objdump -p "$SYS/bin/libsrt.dll" \
-            | grep -cE "_ZNSi5seekgESt4fposIiE|_ZSt21ios_base_library_initv" || true)
-          # (0 = neither imported = good. >0 means an unexpected import slipped
-          # back; would crash on Windows the same way as before.)
-          test "$missing" -eq 0 || { echo "FAIL: libsrt still imports forbidden libstdc++ symbol(s)" >&2; exit 1; }
 
       - name: Build & install Lua 5.2 (MinGW)
         run: |

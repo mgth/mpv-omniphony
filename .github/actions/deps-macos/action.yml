@@ -24,7 +24,7 @@ runs:
           libass luajit lcms2 shaderc glslang \
           molten-vk vulkan-headers vulkan-loader \
           libbluray libdvdnav libdvdread \
-          opus dav1d
+          opus dav1d xz
 
     # The prefix's libraries name the Homebrew dylibs they link by absolute
     # path, and Homebrew is a rolling base: the key follows the installed

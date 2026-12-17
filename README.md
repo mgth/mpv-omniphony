@@ -118,23 +118,47 @@ cd build/mpv-v0.42.0
 meson setup _b -Dorender=enabled && meson compile -C _b
 ```
 
-On a distribution whose libplacebo and FFmpeg are recent enough (Arch), that
-is all. Elsewhere, build them first into a prefix, at the releases pinned in
+On a distribution whose libplacebo, FFmpeg, Wayland and Vulkan headers are
+recent enough (Arch), that is all. Elsewhere, build libplacebo, FFmpeg and
+libdovi first into a prefix, at the releases pinned in
 [`deps-fel/pins-fel.env`](deps-fel/pins-fel.env), and put the prefix first:
 
 ```sh
 DEPS_TRACK=stable PREFIX="$PWD/fel-prefix" scripts/build-fel-deps.sh
-export PKG_CONFIG_PATH="$PWD/fel-prefix/lib/pkgconfig:$PKG_CONFIG_PATH"
+export PKG_CONFIG_PATH="$PWD/fel-prefix/lib/pkgconfig:$PWD/fel-prefix/share/pkgconfig:$PKG_CONFIG_PATH"
 export LD_LIBRARY_PATH="$PWD/fel-prefix/lib" PATH="$PWD/fel-prefix/bin:$PATH"
 ```
 
-This is what the release builds do on every platform
+The script builds those three only. On Ubuntu 24.04 two more things are
+missing, and without them mpv still configures but has **no Wayland output
+and no Vulkan** (both features are `auto` in a plain `meson setup`):
+
+- Wayland >= 1.23 with wayland-protocols >= 1.44, and Vulkan headers
+  >= 1.4.309. Build them into the same prefix with the steps "Build Wayland
+  into the prefix" and "Install Vulkan headers >= 1.4.309 into the prefix" of
+  [`.github/actions/deps-linux/action.yml`](.github/actions/deps-linux/action.yml);
+  wayland-protocols installs its `.pc` under `share/pkgconfig`, hence the
+  second entry above. Then pass `-Dwayland=enabled -Dvulkan=enabled`, so that
+  a missing piece fails the configure instead of being left out.
+- the `-dev` packages of the libraries the stable FFmpeg is configured with
+  (first step of the same file, from `libopus-dev` to `liblzma-dev`).
+
+The release builds do all of this on every platform
 (`.github/actions/deps-linux`, `deps-mingw`, `deps-macos`): Ubuntu 24.04
 ships libplacebo 6.338 and FFmpeg 6.1, the MinGW package repository libplacebo
 7.360, and the libplacebo patch of `patches-libplacebo/` is in no release. The
 Linux zip and the AppImage therefore carry libplacebo, FFmpeg, libdovi and the
 Wayland client libraries; the Windows zip and the macOS app carried their
 libraries already.
+
+That FFmpeg replaces the one of Ubuntu, of the MinGW repository and of
+Homebrew. It is configured with every external library of theirs that a
+protocol, a demuxer or a decoder needs (the list, with what each is for, is in
+`scripts/build-fel-deps.sh`), so it plays what they played. It does **not**
+carry their external encoders (x264, x265, LAME, libvpx, SVT-AV1, …) nor
+their filter libraries (zimg, rubberband, vid.stab, libmysofa, …): mpv's
+encoding mode (`--o=`) is left with FFmpeg's native encoders, and
+`--vf=lavfi=[…]` graphs with FFmpeg's built-in filters.
 
 To build fork work that is not tagged yet, point the script at a checkout:
 
