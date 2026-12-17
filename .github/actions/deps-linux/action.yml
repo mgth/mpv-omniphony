@@ -21,12 +21,14 @@ runs:
           libx11-dev libxss-dev libxext-dev libxpresent-dev libxrandr-dev \
           libwayland-dev wayland-protocols libxkbcommon-dev \
           libasound2-dev libpipewire-0.3-dev libpulse-dev \
-          libopus-dev \
+          libopus-dev libdav1d-dev libgnutls28-dev libxml2-dev \
           libffi-dev libexpat1-dev \
           libdbus-1-dev
         # No libav*-dev and no libplacebo-dev: Noble's (FFmpeg 6.1, libplacebo
         # 6.338) are older than mpv needs, and installed next to the prefix
         # they could only be linked by mistake.
+        # opus, dav1d, gnutls, xml2: what the prefix's FFmpeg is configured
+        # with (scripts/build-fel-deps.sh says why).
         # x11: libx11-dev alone is NOT enough: mpv's meson x11 feature also
         # requires xscrnsaver/xext/xpresent/xrandr, and silently disables the
         # whole X11 vo when any of them is missing (mgth/mpv-omniphony#59).
@@ -41,7 +43,9 @@ runs:
         path: fel-prefix
         # The pins are releases: the key changes when they, the libplacebo
         # patches or the build script do.
-        key: deps-stable-linux-${{ hashFiles('deps-fel/**', 'patches-libplacebo/**', 'scripts/build-fel-deps.sh') }}
+        # This file too: it decides which packages the libraries are
+        # configured against. The package base is the pinned runner image.
+        key: deps-stable-linux-${{ hashFiles('deps-fel/**', 'patches-libplacebo/**', 'scripts/build-fel-deps.sh', '.github/actions/deps-linux/action.yml') }}
 
     - name: Build libdovi, libplacebo and FFmpeg at the stable pins
       if: steps.depcache.outputs.cache-hit != 'true'
@@ -62,7 +66,13 @@ runs:
         pkg-config --atleast-version="$LIBPLACEBO_STABLE_MIN" libplacebo
         echo "libplacebo $(pkg-config --modversion libplacebo)"
         pkg-config --exists dovi
-        "$GITHUB_WORKSPACE/fel-prefix/bin/ffmpeg" -hide_banner -bsfs | grep -q dovi_split
+        ffmpeg="$GITHUB_WORKSPACE/fel-prefix/bin/ffmpeg"
+        "$ffmpeg" -hide_banner -bsfs | grep -q dovi_split
+        # What a distribution's FFmpeg has and configure only enables on
+        # request: software AV1, TLS, DASH.
+        "$ffmpeg" -hide_banner -decoders | grep -qw libdav1d
+        "$ffmpeg" -hide_banner -protocols | grep -qw https
+        "$ffmpeg" -hide_banner -demuxers | grep -qw dash
 
     # mpv needs wayland-client/-cursor/-scanner >= 1.23 (hard meson
     # requirement) and in practice wayland-protocols >= 1.44: its meson floor

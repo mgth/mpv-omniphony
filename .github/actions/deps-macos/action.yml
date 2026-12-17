@@ -18,19 +18,29 @@ runs:
         # vulkan-loader/-headers give the Vulkan-on-Metal stack libplacebo's
         # gpu-next path needs on Apple Silicon; cargo-c builds libdovi (so
         # build-fel-deps.sh skips its own `cargo install cargo-c`).
-        # libbluray/libdvdnav add BD/DVD/ISO playback.
+        # libbluray/libdvdnav add BD/DVD/ISO playback. opus and dav1d are
+        # what the prefix's FFmpeg is configured with.
         brew install meson ninja pkg-config cargo-c \
           libass luajit lcms2 shaderc glslang \
           molten-vk vulkan-headers vulkan-loader \
           libbluray libdvdnav libdvdread \
-          opus
+          opus dav1d
+
+    # The prefix's libraries name the Homebrew dylibs they link by absolute
+    # path, and Homebrew is a rolling base: the key follows the installed
+    # versions, so a formula bump rebuilds the prefix instead of leaving it
+    # pointing at files that are gone.
+    - name: Fingerprint the Homebrew base
+      id: base
+      shell: bash
+      run: echo "hash=$(brew list --versions | shasum -a 256 | cut -c1-16)" >> "$GITHUB_OUTPUT"
 
     - name: Cache the dependency prefix
       id: depcache
       uses: actions/cache@v5
       with:
         path: fel-prefix
-        key: deps-stable-macos-${{ hashFiles('deps-fel/**', 'patches-libplacebo/**', 'scripts/build-fel-deps.sh') }}
+        key: deps-stable-macos-${{ steps.base.outputs.hash }}-${{ hashFiles('deps-fel/**', 'patches-libplacebo/**', 'scripts/build-fel-deps.sh', '.github/actions/deps-macos/action.yml') }}
 
     - name: Build libdovi, libplacebo and FFmpeg at the stable pins
       if: steps.depcache.outputs.cache-hit != 'true'
@@ -53,7 +63,12 @@ runs:
         pkg-config --atleast-version="$LIBPLACEBO_STABLE_MIN" libplacebo
         echo "libplacebo $(pkg-config --modversion libplacebo)"
         pkg-config --exists dovi
-        "$GITHUB_WORKSPACE/fel-prefix/bin/ffmpeg" -hide_banner -bsfs | grep -q dovi_split
+        ffmpeg="$GITHUB_WORKSPACE/fel-prefix/bin/ffmpeg"
+        "$ffmpeg" -hide_banner -bsfs | grep -q dovi_split
+        # What Homebrew's FFmpeg has and configure only enables on request
+        # (software AV1), and the TLS configure finds on its own.
+        "$ffmpeg" -hide_banner -decoders | grep -qw libdav1d
+        "$ffmpeg" -hide_banner -protocols | grep -qw https
 
     - name: Export DEPS_PREFIX
       shell: bash

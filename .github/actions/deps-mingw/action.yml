@@ -16,7 +16,7 @@ runs:
           rustup nasm \
           mingw-w64-vulkan-headers mingw-w64-vulkan-icd-loader \
           mingw-w64-shaderc mingw-w64-spirv-cross mingw-w64-lcms2 mingw-w64-zlib \
-          mingw-w64-opus
+          mingw-w64-opus mingw-w64-dav1d mingw-w64-libxml2
         rustup default stable
         rustup target add x86_64-pc-windows-gnu
         # The prebuilt cargo-c, not `cargo install cargo-c`: building it from
@@ -52,25 +52,52 @@ runs:
         endian = 'little'
         INI
 
+    # The cached libraries are built against the container's MinGW packages,
+    # a rolling base: the key follows it, so a toolchain or library bump
+    # rebuilds them instead of pairing them with headers they were not built
+    # against.
+    - name: Fingerprint the MinGW package base
+      id: base
+      shell: bash
+      run: echo "hash=$(pacman -Q | grep '^mingw-w64-' | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
     - name: Cache the dependency stack (MinGW sysroot libs)
       id: depcache
       uses: actions/cache@v5
       with:
-        # Only what the build installs, not the whole sysroot. The headers of
-        # libswresample/libswscale are named: an include/libav* glob misses
-        # them, and a cache hit then leaves mpv without <libswresample/…>.
+        # Only the files build-fel-deps.sh installs, by name: restoring all of
+        # bin/ or lib/pkgconfig/ would put back the day-of-the-cache copies of
+        # every DLL pacman has just installed (libstdc++, libass, …). The
+        # FFmpeg libraries are named one by one: lib/libav* would also take
+        # import libraries of the MinGW runtime (libavrt, libavifil32).
         path: |
-          /usr/x86_64-w64-mingw32/bin
-          /usr/x86_64-w64-mingw32/lib/pkgconfig
+          /usr/x86_64-w64-mingw32/bin/av*.dll
+          /usr/x86_64-w64-mingw32/bin/sw*.dll
+          /usr/x86_64-w64-mingw32/bin/libplacebo*.dll
+          /usr/x86_64-w64-mingw32/bin/dovi.dll
+          /usr/x86_64-w64-mingw32/bin/ffmpeg.exe
+          /usr/x86_64-w64-mingw32/bin/ffprobe.exe
+          /usr/x86_64-w64-mingw32/lib/pkgconfig/libav*.pc
+          /usr/x86_64-w64-mingw32/lib/pkgconfig/libsw*.pc
+          /usr/x86_64-w64-mingw32/lib/pkgconfig/libplacebo.pc
+          /usr/x86_64-w64-mingw32/lib/pkgconfig/dovi.pc
+          /usr/x86_64-w64-mingw32/lib/pkgconfig/ffnvcodec.pc
           /usr/x86_64-w64-mingw32/lib/libplacebo*
-          /usr/x86_64-w64-mingw32/lib/libav*
-          /usr/x86_64-w64-mingw32/lib/libsw*
+          /usr/x86_64-w64-mingw32/lib/libavcodec*
+          /usr/x86_64-w64-mingw32/lib/libavdevice*
+          /usr/x86_64-w64-mingw32/lib/libavfilter*
+          /usr/x86_64-w64-mingw32/lib/libavformat*
+          /usr/x86_64-w64-mingw32/lib/libavutil*
+          /usr/x86_64-w64-mingw32/lib/libswresample*
+          /usr/x86_64-w64-mingw32/lib/libswscale*
           /usr/x86_64-w64-mingw32/lib/libdovi*
+          /usr/x86_64-w64-mingw32/lib/dovi*
           /usr/x86_64-w64-mingw32/include/libplacebo
+          /usr/x86_64-w64-mingw32/include/libdovi
           /usr/x86_64-w64-mingw32/include/libav*
           /usr/x86_64-w64-mingw32/include/libsw*
           /usr/x86_64-w64-mingw32/include/ffnvcodec
-        key: deps-stable-mingw-${{ hashFiles('deps-fel/**', 'patches-libplacebo/**', 'scripts/build-fel-deps.sh') }}
+        key: deps-stable-mingw-${{ steps.base.outputs.hash }}-${{ hashFiles('deps-fel/**', 'patches-libplacebo/**', 'scripts/build-fel-deps.sh', '.github/actions/deps-mingw/action.yml') }}
 
     - name: Cross-build libdovi, libplacebo and FFmpeg at the stable pins
       if: steps.depcache.outputs.cache-hit != 'true'
@@ -93,3 +120,13 @@ runs:
         echo "libplacebo $(x86_64-w64-mingw32-pkg-config --modversion libplacebo)"
         x86_64-w64-mingw32-pkg-config --exists dovi
         x86_64-w64-mingw32-pkg-config --exists libavcodec
+        # No FFmpeg to run here: its .pc files name what it was configured
+        # with (software AV1, DASH).
+        x86_64-w64-mingw32-pkg-config --print-requires-private libavcodec | grep -qw dav1d
+        x86_64-w64-mingw32-pkg-config --print-requires-private libavformat | grep -q libxml
+        # Every file a cache hit must have restored is there.
+        for f in bin/dovi.dll bin/libplacebo-*.dll bin/avcodec-*.dll bin/swresample-*.dll \
+                 include/libavcodec/avcodec.h include/libswresample/swresample.h \
+                 include/libplacebo/config.h; do
+          ls /usr/x86_64-w64-mingw32/$f >/dev/null
+        done

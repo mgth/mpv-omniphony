@@ -35,12 +35,14 @@ source "$REPO_ROOT/deps-fel/pins-fel.env"
 # master track follows) or `stable` (the releases the stable track pins).
 DEPS_TRACK="${DEPS_TRACK:-master}"
 LIBPLACEBO_MIN=7.370
+LIBDOVI_REF=""   # empty: the default branch of dovi_tool
 case "$DEPS_TRACK" in
 master) ;;
 stable)
     LIBPLACEBO_REF="$LIBPLACEBO_STABLE_REF"
     LIBPLACEBO_MIN="$LIBPLACEBO_STABLE_MIN"
     FFMPEG_REF="$FFMPEG_STABLE_REF"
+    LIBDOVI_REF="$LIBDOVI_STABLE_REF"
     ;;
 *) echo "!! DEPS_TRACK must be master or stable, not '$DEPS_TRACK'" >&2; exit 2 ;;
 esac
@@ -89,6 +91,10 @@ else
     command -v cargo-cinstall >/dev/null 2>&1 || cargo install cargo-c --locked
     if [ ! -d "$WORK/dovi_tool/.git" ]; then
         git clone https://github.com/quietvoid/dovi_tool.git "$WORK/dovi_tool"
+    fi
+    if [ -n "$LIBDOVI_REF" ]; then
+        git -C "$WORK/dovi_tool" fetch origin "$LIBDOVI_REF"
+        git -C "$WORK/dovi_tool" checkout --quiet --force --detach FETCH_HEAD
     fi
     capi_args=(--release --prefix="$PREFIX" --libdir="$PREFIX/lib")
     if [ "$CROSS" = 1 ]; then
@@ -212,6 +218,18 @@ ff_args=(--prefix="$PREFIX" --enable-shared --disable-static
 # NVIDIA nvdec/cuvid only where NVIDIA exists; macOS auto-detects VideoToolbox
 # instead, which is fine — FEL needs only the dovi_split BSF + libdovi.
 [ "$MACOS" = 1 ] || ff_args+=(--enable-ffnvcodec --enable-nvdec --enable-cuvid)
+# The stable track's FFmpeg stands in for a distribution's (Ubuntu's, the
+# MinGW repository's, Homebrew's), and must not play less than those did.
+# FFmpeg's configure does not look for these libraries unless asked:
+#   libdav1d  software AV1 decoding (the native av1 decoder is hwaccel-only)
+#   gnutls    https and every other TLS protocol on Linux; Windows (schannel)
+#             and macOS (securetransport) have a TLS that configure finds
+#   libxml2   DASH manifests (Homebrew's FFmpeg has none: not on macOS)
+if [ "$DEPS_TRACK" = stable ]; then
+    ff_args+=(--enable-libdav1d)
+    [ "$MACOS" = 1 ] || ff_args+=(--enable-libxml2)
+    [ "$MACOS" = 1 ] || [ "$CROSS" = 1 ] || ff_args+=(--enable-gnutls)
+fi
 if [ "$CROSS" = 1 ]; then
     ff_args+=(--enable-cross-compile --cross-prefix="$CROSS_PREFIX"
               --arch=x86_64 --target-os=mingw32
