@@ -120,14 +120,15 @@ runs:
         echo "libplacebo $(x86_64-w64-mingw32-pkg-config --modversion libplacebo)"
         x86_64-w64-mingw32-pkg-config --exists --print-errors dovi
         x86_64-w64-mingw32-pkg-config --exists --print-errors libavcodec libavformat
-        # No FFmpeg to run here: its .pc files name what it was configured
-        # with (software AV1, DASH). Read into a variable first: under
-        # pipefail, a grep that stops at its first match can fail the pipe.
-        pc=/usr/x86_64-w64-mingw32/lib/pkgconfig
-        deps=$(grep -h '^Requires' "$pc/libavcodec.pc" "$pc/libavformat.pc")
-        echo "$deps"
-        grep -qw dav1d <<<"$deps" || { echo "!! FFmpeg was configured without libdav1d" >&2; exit 1; }
-        grep -q 'libxml-2' <<<"$deps" || { echo "!! FFmpeg was configured without libxml2" >&2; exit 1; }
+        # No FFmpeg to run here: what it was configured with (software AV1,
+        # DASH) shows in the DLLs its libraries import. Read into a variable
+        # first: under pipefail, a grep that stops at its first match can
+        # fail the pipe.
+        bin=/usr/x86_64-w64-mingw32/bin
+        imports=$(x86_64-w64-mingw32-objdump -p "$bin"/avcodec-*.dll "$bin"/avformat-*.dll | awk '/DLL Name:/ {print $3}' | sort -u)
+        echo "$imports"
+        grep -qi '^libdav1d' <<<"$imports" || { echo "!! FFmpeg was configured without libdav1d" >&2; exit 1; }
+        grep -qi '^libxml2' <<<"$imports" || { echo "!! FFmpeg was configured without libxml2" >&2; exit 1; }
         # Every file a cache hit must have restored is there.
         for f in bin/dovi.dll bin/libplacebo-*.dll bin/avcodec-*.dll bin/swresample-*.dll \
                  include/libavcodec/avcodec.h include/libswresample/swresample.h \
