@@ -2,12 +2,13 @@
 # Package a built mpv (with ad_orender) and its fallback liborender into a
 # portable Linux AppImage.
 #
-# The plain Linux zip links the build host's own ffmpeg/libplacebo/lua sonames
-# (Ubuntu 24.04: libavcodec.so.60, libplacebo.so.338, liblua5.2.so.0) and runs
-# nowhere else — on Fedora or Arch it stops at "error while loading shared
-# libraries" (mgth/Omniphony#605). The AppImage carries that library closure
-# with it, so the host only needs glibc >= the build host's and its desktop
-# stack. That makes the build host the oldest distribution the AppImage runs
+# The plain Linux zip links the build host's own sonames (Ubuntu 24.04:
+# liblua5.2.so.0, libass.so.9, …) next to the few libraries it bundles, and
+# runs nowhere else — on Fedora or Arch it stops at "error while loading shared
+# libraries" (mgth/Omniphony#605). The AppImage carries the whole library
+# closure with it, so the host only needs glibc >= the build host's and its
+# desktop stack. mpv's libraries are resolved like the loader does: when some
+# come from a dependency prefix, put it on LD_LIBRARY_PATH. That makes the build host the oldest distribution the AppImage runs
 # on: build it on the oldest one to support (Ubuntu 24.04 in CI), and see
 # GLIBC_MAX below.
 #
@@ -99,14 +100,18 @@ cp "$MPV_SRC/etc/mpv.svg" "$(dirname "$APPDIR")/mpv-omniphony.svg"
 #  - libpipewire: its client modules are looked up under a compile-time path
 #    too, and must speak the host daemon's protocol version.
 #  - libasound: its plugins (pipewire, pulse) and config live on the host.
-#  - libwayland-*: the host's EGL/Vulkan WSI links them and needs its own.
+# Not libwayland-*, which used to be here: mpv needs Wayland >= 1.23 and the
+# oldest host the image runs on (Ubuntu 24.04) has 1.22, so the image carries
+# the copy mpv was built against. It is then the only one in the process: the
+# host's EGL/Vulkan WSI gets it under the same soname, which works as long as
+# it is at least as new as the host's (Wayland only ever adds symbols; see the
+# WAYLAND pin in .github/actions/deps-linux/action.yml).
 EXCLUDES=(
     'libstdc++.so*' 'libgcc_s.so*'
     'libvulkan.so*'
     'libva.so*' 'libva-drm.so*' 'libva-x11.so*' 'libva-wayland.so*'
     'libpipewire-0.3.so*'
     'libasound.so*'
-    'libwayland-client.so*' 'libwayland-cursor.so*' 'libwayland-egl.so*'
 )
 exclude_args=()
 for e in "${EXCLUDES[@]}"; do exclude_args+=(--exclude-library "$e"); done

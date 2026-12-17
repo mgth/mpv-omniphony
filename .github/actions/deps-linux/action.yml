@@ -1,0 +1,145 @@
+name: Stable dependency prefix (Linux)
+description: >-
+  Build (or restore) the libraries mpv MPV_TAG needs and Ubuntu 24.04 does not
+  ship new enough, into $GITHUB_WORKSPACE/fel-prefix: libplacebo, FFmpeg and
+  libdovi at the stable pins of deps-fel/pins-fel.env, Wayland, and the Vulkan
+  headers. Exports DEPS_PREFIX. Needs a Rust toolchain (libdovi) set up before.
+
+runs:
+  using: composite
+  steps:
+    - name: Install build deps (mpv + the libraries built from source)
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y \
+          meson ninja-build pkg-config gcc nasm git patchelf zlib1g-dev \
+          libass-dev liblua5.2-dev \
+          libvulkan-dev libshaderc-dev glslang-dev liblcms2-dev \
+          libva-dev libdrm-dev libegl-dev libgl-dev \
+          libbluray-dev libdvdnav-dev libdvdread-dev \
+          libx11-dev libxss-dev libxext-dev libxpresent-dev libxrandr-dev \
+          libwayland-dev wayland-protocols libxkbcommon-dev \
+          libasound2-dev libpipewire-0.3-dev libpulse-dev \
+          libopus-dev \
+          libffi-dev libexpat1-dev \
+          libdbus-1-dev
+        # No libav*-dev and no libplacebo-dev: Noble's (FFmpeg 6.1, libplacebo
+        # 6.338) are older than mpv needs, and installed next to the prefix
+        # they could only be linked by mistake.
+        # x11: libx11-dev alone is NOT enough: mpv's meson x11 feature also
+        # requires xscrnsaver/xext/xpresent/xrandr, and silently disables the
+        # whole X11 vo when any of them is missing (mgth/mpv-omniphony#59).
+        # wayland: xkbcommon, and what building Wayland itself needs (ffi,
+        # expat). audio: ALSA + PipeWire + PulseAudio aos.
+        # dbus: the head-tracker helper's Bluetooth source (BlueZ over D-Bus).
+
+    - name: Cache the dependency prefix
+      id: depcache
+      uses: actions/cache@v5
+      with:
+        path: fel-prefix
+        # The pins are releases: the key changes when they, the libplacebo
+        # patches or the build script do.
+        key: deps-stable-linux-${{ hashFiles('deps-fel/**', 'patches-libplacebo/**', 'scripts/build-fel-deps.sh') }}
+
+    - name: Build libdovi, libplacebo and FFmpeg at the stable pins
+      if: steps.depcache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        DEPS_TRACK=stable \
+        PREFIX="$GITHUB_WORKSPACE/fel-prefix" WORK="$GITHUB_WORKSPACE/fel-work" \
+          bash scripts/build-fel-deps.sh
+
+    - name: Verify the dependency prefix
+      shell: bash
+      run: |
+        . deps-fel/pins-fel.env
+        export PKG_CONFIG_PATH="$GITHUB_WORKSPACE/fel-prefix/lib/pkgconfig"
+        # The ffmpeg CLI must load the prefix's libavcodec: the job installs
+        # no system one.
+        export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/fel-prefix/lib"
+        pkg-config --atleast-version="$LIBPLACEBO_STABLE_MIN" libplacebo
+        echo "libplacebo $(pkg-config --modversion libplacebo)"
+        pkg-config --exists dovi
+        "$GITHUB_WORKSPACE/fel-prefix/bin/ffmpeg" -hide_banner -bsfs | grep -q dovi_split
+
+    # mpv needs wayland-client/-cursor/-scanner >= 1.23 (hard meson
+    # requirement) and in practice wayland-protocols >= 1.44: its meson floor
+    # says 1.38, but wayland_common.c references color-representation-v1,
+    # whose XML only ships from protocols 1.44. Noble ships 1.22 / 1.34. Runs
+    # on cache hits too: the pkg-config guard makes it a no-op once the prefix
+    # has them.
+    #
+    # The newest Wayland release, not the oldest one mpv accepts. The bundled
+    # libwayland-client is the only one in the process: mpv loads it first,
+    # and the system's EGL and Vulkan drivers, which must share mpv's copy,
+    # then get it under the same soname. Those drivers import what their
+    # distribution's Wayland exports (Fedora 44's Mesa needs
+    # wl_display_dispatch_queue_timeout and wl_fixes_interface, which 1.23
+    # does not have), and Wayland only ever adds symbols, so the bundled copy
+    # must be at least as new as the system's. Bump WAYLAND when a release
+    # comes out.
+    - name: Build Wayland into the prefix
+      shell: bash
+      run: |
+        WAYLAND=1.26.0
+        PREFIX="$GITHUB_WORKSPACE/fel-prefix"
+        export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig:$PREFIX/share/pkgconfig:${PKG_CONFIG_PATH:-}"
+        if pkg-config --atleast-version="$WAYLAND" wayland-client && \
+           pkg-config --atleast-version=1.44 wayland-protocols; then
+          echo "prefix already satisfies mpv's wayland requirements"; exit 0
+        fi
+        cd "$RUNNER_TEMP"
+        curl -fsSLO "https://gitlab.freedesktop.org/wayland/wayland/-/archive/$WAYLAND/wayland-$WAYLAND.tar.gz"
+        tar xf "wayland-$WAYLAND.tar.gz"
+        meson setup "wayland-$WAYLAND/_b" "wayland-$WAYLAND" \
+          --prefix="$PREFIX" --libdir=lib --buildtype=release \
+          -Ddocumentation=false -Dtests=false -Ddtd_validation=false
+        meson install -C "wayland-$WAYLAND/_b"
+        curl -fsSLO https://gitlab.freedesktop.org/wayland/wayland-protocols/-/archive/1.49/wayland-protocols-1.49.tar.gz
+        tar xf wayland-protocols-1.49.tar.gz
+        meson setup wayland-protocols-1.49/_b wayland-protocols-1.49 \
+          --prefix="$PREFIX" -Dtests=false
+        meson install -C wayland-protocols-1.49/_b
+        pkg-config --atleast-version="$WAYLAND" wayland-client
+        pkg-config --atleast-version=1.44 wayland-protocols
+
+    # mpv requires Vulkan headers >= 1.4.309; Noble ships 1.3.275. Only the
+    # headers are too old: the few entry points mpv takes from libvulkan.so.1
+    # are in Noble's loader, and libplacebo builds against its own vendored
+    # headers. So newer Khronos headers go in the prefix, described by a
+    # vulkan.pc whose Libs still name the distribution's loader: the binary
+    # keeps linking Noble's libvulkan1, and a symbol that loader lacks fails
+    # the link here instead of at start-up on the user's machine. Do NOT build
+    # a newer loader into the prefix. After the libraries above on purpose:
+    # FFmpeg's configure auto-detects Vulkan and these headers would switch
+    # its Vulkan code on. Runs on cache hits too; it only copies headers.
+    - name: Install Vulkan headers >= 1.4.309 into the prefix
+      shell: bash
+      run: |
+        PREFIX="$GITHUB_WORKSPACE/fel-prefix"
+        VK_HEADERS=1.4.363
+        cd "$RUNNER_TEMP"
+        curl -fsSL "https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/vulkan-sdk-${VK_HEADERS}.0.tar.gz" \
+          | tar xz
+        src="Vulkan-Headers-vulkan-sdk-${VK_HEADERS}.0"
+        grep -qx "#define VK_HEADER_VERSION ${VK_HEADERS##*.}" "$src/include/vulkan/vulkan_core.h"
+        rm -rf "$PREFIX/include/vulkan" "$PREFIX/include/vk_video"
+        mkdir -p "$PREFIX/include" "$PREFIX/lib/pkgconfig"
+        cp -r "$src/include/vulkan" "$src/include/vk_video" "$PREFIX/include/"
+        cat > "$PREFIX/lib/pkgconfig/vulkan.pc" <<PC
+        prefix=$PREFIX
+        includedir=\${prefix}/include
+
+        Name: Vulkan-Headers
+        Description: Vulkan headers ${VK_HEADERS} over the distribution's Vulkan loader
+        Version: ${VK_HEADERS}
+        Libs: -lvulkan
+        Cflags: -I\${includedir}
+        PC
+        PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig" pkg-config --atleast-version=1.4.309 vulkan
+
+    - name: Export DEPS_PREFIX
+      shell: bash
+      run: echo "DEPS_PREFIX=$GITHUB_WORKSPACE/fel-prefix" >> "$GITHUB_ENV"

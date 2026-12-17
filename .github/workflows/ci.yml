@@ -11,17 +11,18 @@ jobs:
     # The image the release builds on (release.yml).
     runs-on: ubuntu-24.04
     env:
-      MPV_TAG: v0.41.0     # the stable track's upstream base, as in mpv-fork.env
+      MPV_TAG: v0.42.0     # the stable track's upstream base, as in mpv-fork.env
     steps:
       - uses: actions/checkout@v5
 
-      - name: Install build deps
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            meson ninja-build pkg-config gcc \
-            libavcodec-dev libavformat-dev libavutil-dev libavfilter-dev libswscale-dev \
-            libass-dev libplacebo-dev liblua5.2-dev libx11-dev
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      # mpv ${MPV_TAG} needs a libplacebo, a Wayland and Vulkan headers newer
+      # than this image's: the same prefix the release builds link
+      # ($DEPS_PREFIX, cached), from the stable pins of deps-fel/pins-fel.env.
+      - name: Dependency prefix (libplacebo, FFmpeg, libdovi, Wayland, Vulkan headers)
+        uses: ./.github/actions/deps-linux
 
       # No liborender needed at build time: the patched mpv dlopens it at
       # runtime against its vendored ABI header (common/orender_abi.h).
@@ -30,9 +31,17 @@ jobs:
 
       - name: Configure & build
         run: |
+          # The prefix FIRST, so that its libplacebo and FFmpeg are the ones
+          # linked (share/pkgconfig: wayland-protocols installs its .pc there).
+          export PKG_CONFIG_PATH="$DEPS_PREFIX/lib/pkgconfig:$DEPS_PREFIX/share/pkgconfig"
+          export LD_LIBRARY_PATH="$DEPS_PREFIX/lib"
+          export PATH="$DEPS_PREFIX/bin:$PATH"
           cd "build/mpv-${MPV_TAG}"
-          meson setup _b -Dorender=enabled
+          meson setup _b -Dorender=enabled -Dwayland=enabled -Dvulkan=enabled
           meson compile -C _b
+          # The run steps below start this binary from the build tree: its
+          # libraries are in the prefix.
+          echo "LD_LIBRARY_PATH=$DEPS_PREFIX/lib" >> "$GITHUB_ENV"
 
       - name: Smoke test
         run: |

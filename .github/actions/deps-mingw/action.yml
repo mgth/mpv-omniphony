@@ -1,0 +1,95 @@
+name: Stable dependency stack (MinGW sysroot)
+description: >-
+  Cross-build (or restore) libdovi, libplacebo and FFmpeg at the stable pins of
+  deps-fel/pins-fel.env into the MinGW sysroot of the Arch container, where
+  they stand in for the mingw-w64-libplacebo and mingw-w64-ffmpeg packages (the
+  packaged libplacebo is older than mpv MPV_TAG needs). Writes the meson
+  cross-file sysroot/mingw-cross.ini the later steps use.
+
+runs:
+  using: composite
+  steps:
+    - name: Install what the dependency build needs
+      shell: bash
+      run: |
+        pacman -S --noconfirm --needed \
+          rustup nasm \
+          mingw-w64-vulkan-headers mingw-w64-vulkan-icd-loader \
+          mingw-w64-shaderc mingw-w64-spirv-cross mingw-w64-lcms2 mingw-w64-zlib \
+          mingw-w64-opus
+        rustup default stable
+        rustup target add x86_64-pc-windows-gnu
+        # The prebuilt cargo-c, not `cargo install cargo-c`: building it from
+        # source drags in libz-sys/libnghttp2-sys HOST C builds that fail to
+        # assemble in this container. (The Arch cargo-c package would pull
+        # `rust`, which conflicts with rustup.) build-fel-deps.sh then skips
+        # its own `cargo install`.
+        CARGOC_VER=0.10.23
+        curl -sL "https://github.com/lu-zero/cargo-c/releases/download/v${CARGOC_VER}/cargo-c-x86_64-unknown-linux-musl.tar.gz" \
+          | tar -xz -C /usr/local/bin cargo-capi cargo-cbuild cargo-cinstall cargo-ctest
+        command -v cargo-cinstall
+
+    - name: Write meson cross-file (x86_64-w64-mingw32)
+      shell: bash
+      run: |
+        mkdir -p sysroot
+        cat > sysroot/mingw-cross.ini <<'INI'
+        [binaries]
+        c = 'x86_64-w64-mingw32-gcc'
+        cpp = 'x86_64-w64-mingw32-g++'
+        ar = 'x86_64-w64-mingw32-ar'
+        strip = 'x86_64-w64-mingw32-strip'
+        pkg-config = 'x86_64-w64-mingw32-pkg-config'
+        windres = 'x86_64-w64-mingw32-windres'
+        # libplacebo builds a Windows import lib and needs a dlltool; meson
+        # only probes unprefixed llvm-dlltool/dlltool otherwise.
+        dlltool = 'x86_64-w64-mingw32-dlltool'
+
+        [host_machine]
+        system = 'windows'
+        cpu_family = 'x86_64'
+        cpu = 'x86_64'
+        endian = 'little'
+        INI
+
+    - name: Cache the dependency stack (MinGW sysroot libs)
+      id: depcache
+      uses: actions/cache@v5
+      with:
+        # Only what the build installs, not the whole sysroot. The headers of
+        # libswresample/libswscale are named: an include/libav* glob misses
+        # them, and a cache hit then leaves mpv without <libswresample/…>.
+        path: |
+          /usr/x86_64-w64-mingw32/bin
+          /usr/x86_64-w64-mingw32/lib/pkgconfig
+          /usr/x86_64-w64-mingw32/lib/libplacebo*
+          /usr/x86_64-w64-mingw32/lib/libav*
+          /usr/x86_64-w64-mingw32/lib/libsw*
+          /usr/x86_64-w64-mingw32/lib/libdovi*
+          /usr/x86_64-w64-mingw32/include/libplacebo
+          /usr/x86_64-w64-mingw32/include/libav*
+          /usr/x86_64-w64-mingw32/include/libsw*
+          /usr/x86_64-w64-mingw32/include/ffnvcodec
+        key: deps-stable-mingw-${{ hashFiles('deps-fel/**', 'patches-libplacebo/**', 'scripts/build-fel-deps.sh') }}
+
+    - name: Cross-build libdovi, libplacebo and FFmpeg at the stable pins
+      if: steps.depcache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        # PREFIX = the MinGW sysroot: the cross pkg-config and the DLL walker
+        # of the packaging step both pick the libraries up with no further
+        # wiring.
+        DEPS_TRACK=stable \
+        PREFIX=/usr/x86_64-w64-mingw32 \
+        WORK="$GITHUB_WORKSPACE/fel-work" \
+        CROSS_FILE="$GITHUB_WORKSPACE/sysroot/mingw-cross.ini" \
+          bash scripts/build-fel-deps.sh --cross
+
+    - name: Verify the dependency stack
+      shell: bash
+      run: |
+        . deps-fel/pins-fel.env
+        x86_64-w64-mingw32-pkg-config --atleast-version="$LIBPLACEBO_STABLE_MIN" libplacebo
+        echo "libplacebo $(x86_64-w64-mingw32-pkg-config --modversion libplacebo)"
+        x86_64-w64-mingw32-pkg-config --exists dovi
+        x86_64-w64-mingw32-pkg-config --exists libavcodec
