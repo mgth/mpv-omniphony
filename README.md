@@ -72,7 +72,7 @@ and no committed patches.
 
 | Track | Fork branch | Based on | Pinned in `mpv-fork.env` as |
 |---|---|---|---|
-| stable | `orender-0.42` | the upstream release `MPV_TAG` (`v0.42.0`) | `MPV_FORK_STABLE_TAG` + its commit |
+| stable | `release/0.42` | the upstream release `MPV_TAG` (`v0.42.0`) | `MPV_FORK_STABLE_TAG` + its commit |
 | master | `orender-master` | the upstream master commit `MPV_MASTER_BASE` | `MPV_FORK_MASTER_TAG` + its commit |
 
 - The decoder is
@@ -163,7 +163,7 @@ encoding mode (`--o=`) is left with FFmpeg's native encoders, and
 To build fork work that is not tagged yet, point the script at a checkout:
 
 ```sh
-MPV_FORK_URL=/path/to/mpv-fork MPV_SOURCE_REF=orender-0.42 scripts/mpv-source.sh stable
+MPV_FORK_URL=/path/to/mpv-fork MPV_SOURCE_REF=release/0.42 scripts/mpv-source.sh stable
 ```
 
 Running it (playback, the shared `~/.config/omniphony/config.yaml`, OSC, Studio
@@ -182,7 +182,7 @@ the LGPL build upstream publishes.
 
 ## Shipping a change of the fork
 
-1. Merge it in the fork, on **both** branches: `orender-0.42` and
+1. Merge it in the fork, on **both** branches: `release/0.42` and
    `orender-master` carry the same commits on different bases. Keep ASIO
    changes in commits of their own.
 2. Tag the two new heads. The first tags of a player version are
@@ -190,15 +190,15 @@ the LGPL build upstream publishes.
    `.2`, …:
 
    ```sh
-   git tag -a orender-v0.7.0.1 origin/orender-0.42 -m "orender-v0.7.0.1"
-   git tag -a orender-master-v0.7.0.1 origin/orender-master -m "orender-master-v0.7.0.1"
-   git push origin orender-v0.7.0.1 orender-master-v0.7.0.1
+   git tag -a orender-v0.8.0.1 origin/release/0.42 -m "orender-v0.8.0.1"
+   git tag -a orender-master-v0.8.0.1 origin/orender-master -m "orender-master-v0.8.0.1"
+   git push origin orender-v0.8.0.1 orender-master-v0.8.0.1
    ```
 3. Here, update the tags and their commits in `mpv-fork.env`, in a pull
    request. Its CI builds the stable tag, replays both patch series and checks
    the vendored engine header.
 
-Do not rebase `orender-0.42` onto `master`: the stable track stays on the pinned
+Do not rebase `release/0.42` onto `master`: the stable track stays on the pinned
 upstream release. Only `orender-master`, below, follows upstream `master`.
 
 ## Tracking mpv master
