@@ -13,9 +13,6 @@
 # mpv-omniphony repo.
 
 pkgname=mpv-omniphony
-# The fork tag exists. TO BE CHECKED AT THE RELEASE: $_tag is the name the
-# release of this repository built on it is expected to take; it does not
-# exist yet.
 _tag=v0.8.0              # mpv-omniphony release tag
 _forktag=orender-v0.8.0  # mgth/mpv tag that release builds: MPV_FORK_STABLE_TAG of mpv-fork.env at $_tag
 _mpvver=0.42.0           # upstream mpv release the fork tag is based on (without the 'v')
@@ -55,15 +52,16 @@ makedepends=('meson' 'ninja' 'python')
 # Match the repo mpv's epoch (1:) so `mpv>=1:x` dependencies resolve, and
 # advertise the bundled libmpv soname like the repo package does (python-mpv,
 # celluloid & co depend on it).
-provides=("mpv=1:$_mpvver" 'libmpv.so=2-64')
-conflicts=('mpv')
+# mpv-omniphony-fel was the separate package for the enhancement layer, up to
+# 0.7.0: this one takes its place.
+provides=("mpv=1:$_mpvver" 'libmpv.so=2-64' 'mpv-omniphony-fel')
+conflicts=('mpv' 'mpv-omniphony-fel')
+replaces=('mpv-omniphony-fel')
 source=("mpv-$_forktag.tar.gz::https://github.com/mgth/mpv/archive/refs/tags/$_forktag.tar.gz"
         "mpv-omniphony-$_tag.tar.gz::https://github.com/mgth/mpv-omniphony/archive/refs/tags/$_tag.tar.gz")
-# The first is the fork tag's tarball. The second is TO BE FILLED by
-# `updpkgsums` when the AUR package is bumped, once $_tag exists. Never
-# publish this with SKIP.
+# The fork tag's tarball, then this repository's. Both from `updpkgsums`.
 sha256sums=('0fcf317403071df60c0016dfe89d1f10396d8d706de3a7c79f1c0b77d767c511'
-            'SKIP')
+            '264e9b514c85d30a1f7879994979b01cab34483904466991b91c0bd7fedc24d5')
 
 _mpv="mpv-$_forktag"              # extracted fork tarball
 _repo="mpv-omniphony-${_tag#v}"   # extracted repo tarball (COPYING, notices)
