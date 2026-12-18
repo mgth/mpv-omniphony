@@ -46,7 +46,7 @@ license=('GPL-3.0-or-later')
 # Only mpv's mandatory libraries are listed as sonames; feature-dependent ones
 # (libbluray, libcdio, lcms2...) vary with what is present at build time and
 # would just warn on builds that skip them.
-depends=('orender>=0.7.0' 'ffmpeg>=2:9.0' 'libass' 'libplacebo>=7.387.0' 'luajit' 'libx11' 'mesa'
+depends=('orender>=0.8.0' 'ffmpeg>=2:9.0' 'libass' 'libplacebo>=7.387.0' 'luajit' 'libx11' 'mesa'
          'libavcodec.so' 'libavdevice.so' 'libavfilter.so' 'libavformat.so'
          'libavutil.so' 'libswresample.so' 'libswscale.so'
          'libass.so' 'libplacebo.so')
