@@ -2,12 +2,13 @@
 # Package a built mpv (with ad_orender) and its fallback liborender into a
 # portable Linux AppImage.
 #
-# The plain Linux zip links the build host's own ffmpeg/libplacebo/lua sonames
-# (Ubuntu 24.04: libavcodec.so.60, libplacebo.so.338, liblua5.2.so.0) and runs
-# nowhere else — on Fedora or Arch it stops at "error while loading shared
-# libraries" (mgth/Omniphony#605). The AppImage carries that library closure
-# with it, so the host only needs glibc >= the build host's and its desktop
-# stack. That makes the build host the oldest distribution the AppImage runs
+# The plain Linux zip links the build host's own sonames (Ubuntu 24.04:
+# liblua5.2.so.0, libass.so.9, …) next to the few libraries it bundles, and
+# runs nowhere else — on Fedora or Arch it stops at "error while loading shared
+# libraries" (mgth/Omniphony#605). The AppImage carries the whole library
+# closure with it, so the host only needs glibc >= the build host's and its
+# desktop stack. mpv's libraries are resolved like the loader does: when some
+# come from a dependency prefix, put it on LD_LIBRARY_PATH. That makes the build host the oldest distribution the AppImage runs
 # on: build it on the oldest one to support (Ubuntu 24.04 in CI), and see
 # GLIBC_MAX below.
 #
@@ -99,26 +100,37 @@ cp "$MPV_SRC/etc/mpv.svg" "$(dirname "$APPDIR")/mpv-omniphony.svg"
 #  - libpipewire: its client modules are looked up under a compile-time path
 #    too, and must speak the host daemon's protocol version.
 #  - libasound: its plugins (pipewire, pulse) and config live on the host.
-#  - libwayland-*: the host's EGL/Vulkan WSI links them and needs its own.
+# Not libwayland-*, which used to be here: mpv needs Wayland >= 1.23 and the
+# oldest host the image runs on (Ubuntu 24.04) has 1.22, so the image carries
+# the copy mpv was built against. It is then the only one in the process: the
+# host's EGL/Vulkan WSI gets it under the same soname, which works as long as
+# it is at least as new as the host's (Wayland only ever adds symbols; see the
+# WAYLAND pin in .github/actions/deps-linux/action.yml).
 EXCLUDES=(
     'libstdc++.so*' 'libgcc_s.so*'
     'libvulkan.so*'
     'libva.so*' 'libva-drm.so*' 'libva-x11.so*' 'libva-wayland.so*'
     'libpipewire-0.3.so*'
     'libasound.so*'
-    'libwayland-client.so*' 'libwayland-cursor.so*' 'libwayland-egl.so*'
 )
 exclude_args=()
 for e in "${EXCLUDES[@]}"; do exclude_args+=(--exclude-library "$e"); done
 
-# The reverse: on linuxdeploy's excludelist, but not on every desktop (a
-# Plasma install without GTK apps has no fribidi), and self-contained — no
-# plugins, no data paths — so safe to carry.
-FORCE=(libfribidi.so.0)
+# The reverse: on linuxdeploy's excludelist, and carried all the same.
+#  - libfribidi: not on every desktop (a Plasma install without GTK apps has
+#    none), and self-contained — no plugins, no data paths.
+#  - libwayland-client: see above. linuxdeploy excludes it and not
+#    libwayland-cursor/-egl, which without this would be bundled next to the
+#    host's older libwayland-client.
+# Each is taken from where mpv's loader finds it (a dependency prefix on
+# LD_LIBRARY_PATH included), and must be one of mpv's libraries.
+FORCE=(libfribidi.so.0 libwayland-client.so.0)
+mpv_libs=$(ldd "$BUILD_DIR/mpv")
 force_args=()
 for l in "${FORCE[@]}"; do
-    path=$(ldconfig -p | awk -v l="$l" '$1 == l && /x86-64/ {print $NF; exit}')
-    force_args+=(--library "${path:?$l not found on the build host}")
+    path=$(awk -v l="$l" '$1 == l && $2 == "=>" {print $3; exit}' <<<"$mpv_libs")
+    [ -f "$path" ] || { echo "!! mpv does not load $l on the build host" >&2; exit 1; }
+    force_args+=(--library "$path")
 done
 
 # The head-tracker helper is a second executable, deployed like mpv: into
@@ -143,6 +155,10 @@ tracker_args=()
 # loader looks next to /proc/self/exe — usr/bin inside the mounted image —
 # after $ORENDER_LIBRARY and the Studio-deployed engine, same as the zip.
 cp "$LIBORENDER" "$APPDIR/usr/bin/$(basename "$LIBORENDER")"
+for l in "${FORCE[@]}"; do
+    [ -f "$APPDIR/usr/lib/$l" ] \
+        || { echo "!! linuxdeploy did not bundle $l" >&2; exit 1; }
+done
 if [ -n "$TRACKER" ]; then
     [ -x "$APPDIR/usr/bin/omniphony-tracker" ] \
         || { echo "!! linuxdeploy did not install omniphony-tracker in usr/bin" >&2; exit 1; }

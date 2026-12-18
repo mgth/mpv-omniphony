@@ -15,7 +15,9 @@ combined `mpv` binary is **GPL-3.0-or-later** — see [`COPYING`](COPYING) and t
 | FFmpeg (libav*) | all | `GPL-2.0-or-later` (built `--enable-gpl --enable-version3` ⇒ effectively GPLv3) | https://ffmpeg.org |
 | libass | all | `ISC` | https://github.com/libass/libass |
 | libplacebo | all | `LGPL-2.1-or-later` | https://code.videolan.org/videolan/libplacebo |
+| libdovi | all | `MIT` | https://github.com/quietvoid/dovi_tool |
 | LuaJIT | all | `MIT` | https://luajit.org |
+| Wayland client libraries (libwayland-client, -cursor, -egl) | Linux | `MIT` | https://gitlab.freedesktop.org/wayland/wayland |
 | libsrt | Windows | `MPL-2.0` | https://github.com/Haivision/srt |
 | OpenSSL | Windows | `Apache-2.0` | https://www.openssl.org |
 | libstdc++ / libgcc (MinGW runtime) | Windows | `GPL-3.0-or-later WITH GCC-exception-3.1` | https://gcc.gnu.org |

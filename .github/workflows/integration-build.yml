@@ -15,7 +15,7 @@ on:
     - cron: '0 5 * * *' # daily 05:00 UTC (after Omniphony's 04:00 build)
 
 env:
-  MPV_TAG: v0.41.0
+  MPV_TAG: v0.42.0
   # Track the integration branch so the daily build always carries the latest
   # renderer. (release.yml pins a tag instead.)
   OMNIPHONY_REF: main
@@ -28,24 +28,16 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Install mpv build deps
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            meson ninja-build pkg-config gcc \
-            libavcodec-dev libavformat-dev libavutil-dev libavfilter-dev libswscale-dev \
-            libass-dev libplacebo-dev liblua5.2-dev \
-            libva-dev libdrm-dev libegl-dev libgl-dev \
-            libbluray-dev libdvdnav-dev libdvdread-dev \
-            libx11-dev libxss-dev libxext-dev libxpresent-dev libxrandr-dev \
-            libwayland-dev wayland-protocols libxkbcommon-dev \
-            libasound2-dev libpipewire-0.3-dev libpulse-dev \
-            libdbus-1-dev
-          # Same set as release.yml: without the X11 extras, Wayland and the
-          # audio dev packages meson's auto features silently drop the
-          # windowed vo and every desktop ao (mgth/mpv-omniphony#59).
-          # libdbus-1-dev: the head-tracker helper's Bluetooth source (BlueZ
-          # over D-Bus).
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      # mpv ${MPV_TAG} needs a libplacebo, a Wayland and Vulkan headers newer
+      # than this image's, and an FFmpeg with the dovi_split bitstream filter
+      # to play an enhancement layer: they are built into a prefix
+      # ($DEPS_PREFIX), from the stable pins of deps-fel/pins-fel.env, and the
+      # zip and the AppImage carry them.
+      - name: Dependency prefix (libplacebo, FFmpeg, libdovi, Wayland, Vulkan headers)
+        uses: ./.github/actions/deps-linux
 
       - name: Checkout Omniphony (renderer source)
         uses: actions/checkout@v5
@@ -53,9 +45,6 @@ jobs:
           repository: mgth/Omniphony
           ref: ${{ env.OMNIPHONY_REF }}
           path: omniphony
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
 
       - name: Build liborender from source
         run: cargo build --release -p orender_ffi
@@ -109,21 +98,82 @@ jobs:
 
       - name: Build mpv with ad_orender
         run: |
-          # liborender is a pure runtime dependency (dlopen) — nothing to point
-          # the build at.
+          # The prefix FIRST, so that its libplacebo and FFmpeg are the ones
+          # linked (share/pkgconfig: wayland-protocols installs its .pc
+          # there). liborender is a pure runtime dependency (dlopen) and needs
+          # nothing at build time.
+          export PKG_CONFIG_PATH="$DEPS_PREFIX/lib/pkgconfig:$DEPS_PREFIX/share/pkgconfig"
+          export LD_LIBRARY_PATH="$DEPS_PREFIX/lib"
+          export PATH="$DEPS_PREFIX/bin:$PATH"
           cd "build/mpv-${MPV_TAG}"
-          # Backends forced on as in release.yml, so a missing dev package
-          # fails the build instead of shipping a player with no vo/ao.
-          meson setup _b -Dorender=enabled -Dlibbluray=enabled -Ddvdnav=enabled \
-            -Dvaapi=auto \
+          # Hardware decoding forced on; the prefix's FFmpeg is built with the
+          # matching support:
+          #   cuda-hwaccel/-interop -> NVIDIA (ffnvcodec, headers in the prefix)
+          #   vaapi                 -> AMD/Intel (VA-API)
+          #   vulkan                -> Vulkan video decode, vendor-neutral
+          # libbluray/dvdnav: BD/DVD/ISO playback. x11/wayland/alsa/pipewire/
+          # pulse: desktop output backends. All forced on (not auto) so that a
+          # missing dev package fails the build instead of silently shipping
+          # a player without them (mgth/mpv-omniphony#59).
+          meson setup _b -Dorender=enabled \
+            -Dcuda-hwaccel=enabled -Dcuda-interop=enabled \
+            -Dvaapi=auto -Dvulkan=enabled \
             -Dx11=enabled -Dwayland=enabled \
-            -Dalsa=enabled -Dpipewire=enabled -Dpulse=enabled
+            -Dalsa=enabled -Dpipewire=enabled -Dpulse=enabled \
+            -Dlibbluray=enabled -Ddvdnav=enabled
           meson compile -C _b
+          echo "== mpv libplacebo and FFmpeg linkage =="
+          # Read once into a variable: under pipefail, a grep -q that stops
+          # at its first match can fail the pipe that feeds it.
+          linked=$(ldd _b/mpv)
+          grep -E 'libplacebo|libavcodec' <<<"$linked"
+          for lib in libplacebo libavcodec; do
+            grep -q "$DEPS_PREFIX/lib/$lib" <<<"$linked" \
+              || { echo "!! mpv did not link the $lib of $DEPS_PREFIX" >&2; exit 1; }
+          done
+          # Built with newer Vulkan headers, but the loader must stay the
+          # distribution's: neither the zip nor the AppImage bundles one.
+          echo "== mpv Vulkan loader linkage =="
+          vulkan=$(grep libvulkan <<<"$linked")
+          echo "$vulkan"
+          if grep -q "$GITHUB_WORKSPACE" <<<"$vulkan"; then
+            echo "!! mpv linked a Vulkan loader from the workspace, not the system one" >&2; exit 1
+          fi
 
       - name: Package (zip)
         run: |
+          mkdir -p staging/lib
           cp "build/mpv-${MPV_TAG}/_b/mpv" staging/
           cp README.md staging/
+          # Bundle every library mpv loads from the dependency prefix, whether
+          # mpv needs it itself or through another library: libplacebo, FFmpeg
+          # and libdovi (the system's are too old, or absent) and the Wayland
+          # client libraries, which Noble's cannot stand in for. `ldd` lists
+          # the whole closure, so there is no list of names to keep here. Each
+          # library is copied once, under its soname, the only name the loader
+          # asks for.
+          ldd_out=$(LD_LIBRARY_PATH="$DEPS_PREFIX/lib" ldd staging/mpv)
+          awk -v p="$DEPS_PREFIX/lib/" 'index($3, p) == 1 {print $3}' <<<"$ldd_out" > prefix-libs.txt
+          grep -q '/libdovi\.so' prefix-libs.txt \
+            || { echo "!! mpv does not load libdovi from $DEPS_PREFIX: no enhancement layer in this build" >&2; exit 1; }
+          # A RUNPATH on every object, not on mpv alone: the loader applies an
+          # object's RUNPATH to that object's own dependencies only, so mpv's
+          # does not reach libdovi, which libplacebo needs and mpv does not.
+          # Not DT_RPATH (--force-rpath) on mpv either: it would cover the
+          # bundled libraries, but also every library the system's own ones
+          # load into the process (GPU drivers, audio plugins), and it takes
+          # precedence over LD_LIBRARY_PATH.
+          while read -r lib; do
+            cp -L "$lib" staging/lib/
+            patchelf --set-rpath '$ORIGIN' "staging/lib/$(basename "$lib")"
+          done < prefix-libs.txt
+          patchelf --set-rpath '$ORIGIN/lib' staging/mpv
+          # The head-tracker helper links system libraries only (libdbus-1);
+          # mpv's run path all the same, so a library the zip also bundles
+          # resolves to the bundled copy, as check-linux-bundle.sh requires.
+          [ ! -f staging/omniphony-tracker ] \
+            || patchelf --set-rpath '$ORIGIN/lib' staging/omniphony-tracker
+          ls -l staging/lib
           cd staging
           zip -r "../mpv-omniphony-integration-linux-x86_64.zip" .
           # The head-tracker helper, executable, whenever this Omniphony ref
@@ -133,8 +183,20 @@ jobs:
               || { echo "!! omniphony-tracker missing from the zip" >&2; exit 1; }
           fi
 
+      # This runner is the distribution the zip is for (Ubuntu 24.04). Unpack
+      # the zip away from the build tree and start it with an empty
+      # environment: a library that only the dependency prefix or a build
+      # step's LD_LIBRARY_PATH provided fails here, not on the user's machine.
+      - name: Check the zip starts on this runner
+        run: |
+          unzip -q mpv-omniphony-*-linux-x86_64.zip -d "$RUNNER_TEMP/zip-check"
+          bash scripts/check-linux-bundle.sh "$RUNNER_TEMP/zip-check"
+
       - name: Package (AppImage)
         run: |
+          # linuxdeploy resolves mpv's libraries like the loader does: the
+          # dependency prefix has to be on its path.
+          export LD_LIBRARY_PATH="$DEPS_PREFIX/lib"
           soname=$(ls staging/liborender.so.*)
           # The head-tracker helper goes in usr/bin beside mpv, when this
           # Omniphony ref has it (built above).
@@ -266,37 +328,16 @@ jobs:
             mingw-w64-gcc \
             mingw-w64-pkg-config \
             mingw-w64-meson \
-            mingw-w64-ffmpeg \
-            mingw-w64-libplacebo \
             mingw-w64-libass \
             mingw-w64-libdvdnav mingw-w64-libdvdread
           # ^ DVD (folder + ISO) from Martchus; libbluray is built from source
           # with embedded libudfread in a later step (BD-ISO), mirroring release.yml.
+          # No mingw-w64-ffmpeg and no mingw-w64-libplacebo: the packaged
+          # libplacebo (7.360) is older than mpv ${MPV_TAG} needs, so both are
+          # cross-built into the sysroot by the next step, with libdovi.
 
-      - name: Build & install libsrt from source (ABI-matched to our libstdc++)
-        run: |
-          SYS=/usr/x86_64-w64-mingw32
-          pacman -S --noconfirm --needed \
-            mingw-w64-cmake mingw-w64-openssl
-          SRT_VER=1.5.5
-          curl -sLO "https://github.com/Haivision/srt/archive/refs/tags/v${SRT_VER}.tar.gz"
-          tar xzf "v${SRT_VER}.tar.gz"
-          cd "srt-${SRT_VER}"
-          mkdir build && cd build
-          x86_64-w64-mingw32-cmake .. \
-            -DENABLE_APPS=OFF \
-            -DENABLE_BONDING=OFF \
-            -DENABLE_STATIC=OFF \
-            -DENABLE_SHARED=ON \
-            -DCMAKE_INSTALL_PREFIX="$SYS"
-          cmake --build . -j"$(nproc)"
-          cmake --install .
-          if [ -f "$SYS/bin/srt.dll" ] && [ ! -f "$SYS/bin/libsrt.dll" ]; then
-            cp "$SYS/bin/srt.dll" "$SYS/bin/libsrt.dll"
-          fi
-          missing=$(x86_64-w64-mingw32-objdump -p "$SYS/bin/libsrt.dll" \
-            | grep -cE "_ZNSi5seekgESt4fposIiE|_ZSt21ios_base_library_initv" || true)
-          test "$missing" -eq 0 || { echo "FAIL: libsrt still imports forbidden libstdc++ symbol(s)" >&2; exit 1; }
+      - name: Dependency stack (libsrt, libdovi, libplacebo, FFmpeg cross-built)
+        uses: ./.github/actions/deps-mingw
 
       - name: Build & install Lua 5.2 (MinGW)
         run: |
@@ -341,25 +382,6 @@ jobs:
       # downloaded orender.dll goes straight into the zip next to mpv.exe.
       - name: mpv source (the fork's stable tag)
         run: bash scripts/mpv-source.sh stable
-
-      - name: Write meson cross-file (x86_64-w64-mingw32)
-        run: |
-          mkdir -p sysroot
-          cat > sysroot/mingw-cross.ini <<'EOF'
-          [binaries]
-          c = 'x86_64-w64-mingw32-gcc'
-          cpp = 'x86_64-w64-mingw32-g++'
-          ar = 'x86_64-w64-mingw32-ar'
-          strip = 'x86_64-w64-mingw32-strip'
-          pkg-config = 'x86_64-w64-mingw32-pkg-config'
-          windres = 'x86_64-w64-mingw32-windres'
-
-          [host_machine]
-          system = 'windows'
-          cpu_family = 'x86_64'
-          cpu = 'x86_64'
-          endian = 'little'
-          EOF
 
       - name: Build & install libbluray with BD-ISO (libudfread) support
         run: |
@@ -473,17 +495,15 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Install mpv build deps (Homebrew)
-        run: |
-          brew update
-          # molten-vk + vulkan-loader provide the Vulkan-on-Metal runtime that
-          # libplacebo's gpu-next path needs on Apple Silicon (there is no native
-          # Vulkan driver on macOS). They are bundled into the artifact below so
-          # the build renders on a clean Mac without a system-wide Vulkan install.
-          # libbluray/libdvdnav add BD/DVD/ISO playback (also bundled below).
-          brew install meson ninja pkg-config ffmpeg libass libplacebo luajit \
-            molten-vk vulkan-loader vulkan-headers \
-            libbluray libdvdnav libdvdread
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      # libplacebo and FFmpeg come from the same pins as the Linux and Windows
+      # builds, built from source with libdovi into $DEPS_PREFIX, on top of
+      # the Homebrew Vulkan-on-Metal stack (molten-vk + vulkan-loader), which
+      # is bundled into the artifact below so the build renders on a clean Mac.
+      - name: Dependency prefix (Homebrew deps + libdovi, libplacebo, FFmpeg)
+        uses: ./.github/actions/deps-macos
 
       - name: Checkout Omniphony (renderer source)
         uses: actions/checkout@v5
@@ -491,9 +511,6 @@ jobs:
           repository: mgth/Omniphony
           ref: ${{ env.OMNIPHONY_REF }}
           path: omniphony
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
 
       - name: Build liborender from source
         run: cargo build --release -p orender_ffi
@@ -534,27 +551,68 @@ jobs:
 
       - name: Build mpv with ad_orender
         run: |
-          # Homebrew pkgconfig (incl. vulkan-loader) for the brew
-          # ffmpeg/libass/libplacebo/luajit stack and the Vulkan loader;
-          # liborender is a pure runtime dependency and needs nothing here.
-          # Force cocoa/swift/vulkan so the GUI + Vulkan(MoltenVK) display stack is
-          # built (fail loud, not a no-video bundle).
-          export PKG_CONFIG_PATH="$(brew --prefix)/lib/pkgconfig:$(brew --prefix vulkan-loader)/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+          # The dependency prefix FIRST, so that its libplacebo and FFmpeg
+          # shadow anything Homebrew has; then Homebrew (incl. vulkan-loader,
+          # for the Vulkan/MoltenVK display stack). liborender is a pure
+          # runtime dependency and needs nothing here.
+          export PKG_CONFIG_PATH="$DEPS_PREFIX/lib/pkgconfig:$(brew --prefix)/lib/pkgconfig:$(brew --prefix vulkan-loader)/lib/pkgconfig"
+          export DYLD_LIBRARY_PATH="$DEPS_PREFIX/lib"
+          export PATH="$DEPS_PREFIX/bin:$PATH"
           cd "build/mpv-${MPV_TAG}"
-          # Disc playback (BD/DVD/ISO); brew's libbluray pulls libudfread → raw
-          # BD-ISO. mpv's macos-bundle target relocates these in the next step.
+          # Disc playback (BD/DVD/ISO) via brew libbluray (pulls libudfread, so
+          # raw BD-ISO) + libdvdnav. cocoa/swift/vulkan are forced so the GUI +
+          # Vulkan (MoltenVK) display stack is built and a silent disable
+          # becomes a loud failure (no-video bundles are the whole bug).
           meson setup _b -Dorender=enabled -Dlibbluray=enabled -Ddvdnav=enabled \
             -Dcocoa=enabled -Dswift-build=enabled -Dvulkan=enabled
           meson compile -C _b
+          echo "== mpv libplacebo and FFmpeg linkage =="
+          # Read once into a variable: under pipefail, a grep -q that stops
+          # at its first match can fail the pipe that feeds it.
+          linked=$(otool -L _b/mpv)
+          grep -E 'libplacebo|libavcodec' <<<"$linked"
+          for lib in libplacebo libavcodec; do
+            grep -q "$DEPS_PREFIX/lib/$lib" <<<"$linked" \
+              || { echo "!! mpv did not link the $lib of $DEPS_PREFIX" >&2; exit 1; }
+          done
 
       - name: Bundle into mpv.app (mpv's native macos-bundle)
         run: |
-          # mpv's upstream osxbundle.py + dylib_unhell.py relocate every linked
-          # dylib (the brew ffmpeg stack) into the app and wire MoltenVK + its
-          # ICD correctly — the same fix validated for the stable release (#22).
-          export PKG_CONFIG_PATH="$(brew --prefix)/lib/pkgconfig:$(brew --prefix vulkan-loader)/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+          # mpv's upstream TOOLS/osxbundle.py + dylib_unhell.py, not a
+          # hand-rolled bundler: it relocates the Homebrew dylibs into
+          # Contents/MacOS/lib, and its process_vulkan_loader() copies
+          # libMoltenVK into Contents/Frameworks and writes a correct ICD into
+          # Contents/Resources/vulkan/icd.d (#22). Same PKG_CONFIG_PATH as the
+          # build so dylib_unhell's optional `pkg-config vulkan` probe resolves.
+          export PKG_CONFIG_PATH="$DEPS_PREFIX/lib/pkgconfig:$(brew --prefix)/lib/pkgconfig:$(brew --prefix vulkan-loader)/lib/pkgconfig"
           cd "build/mpv-${MPV_TAG}"
           meson compile -C _b macos-bundle   # -> _b/mpv.app
+
+          # dylib_unhell relocates the Homebrew deps but leaves the libraries
+          # of the dependency prefix (libplacebo, FFmpeg, libdovi) referenced
+          # by absolute path: they would be missing on a clean Mac. Pull those
+          # (and any transitive deps) into the bundle's lib dir, matching
+          # dylib_unhell's layout (@executable_path/lib), with a small
+          # recursive worklist. Runs before the next step's codesign and leak
+          # gate.
+          APP=_b/mpv.app
+          LIBDIR="$APP/Contents/MacOS/lib"; mkdir -p "$LIBDIR"
+          worklist=("$APP/Contents/MacOS/mpv")
+          for f in "$LIBDIR"/*.dylib; do [ -f "$f" ] && worklist+=("$f"); done
+          while [ ${#worklist[@]} -gt 0 ]; do
+            obj="${worklist[0]}"; worklist=("${worklist[@]:1}")
+            while read -r ref; do
+              base=$(basename "$ref")
+              if [ ! -f "$LIBDIR/$base" ]; then
+                real="$ref"; [ -f "$real" ] || real="$DEPS_PREFIX/lib/$base"
+                [ -f "$real" ] || { echo "  ! NOT FOUND: $ref" >&2; continue; }
+                cp "$real" "$LIBDIR/$base"; chmod u+w "$LIBDIR/$base"
+                install_name_tool -id "@executable_path/lib/$base" "$LIBDIR/$base"
+                worklist+=("$LIBDIR/$base"); echo "  + relocated $base"
+              fi
+              install_name_tool -change "$ref" "@executable_path/lib/$base" "$obj" 2>/dev/null || true
+            done < <(otool -L "$obj" | awk 'NR>1 {print $1}' | grep -E "^($DEPS_PREFIX|/opt/homebrew|/usr/local)/")
+          done
 
       - name: Brand, verify and package the .app
         run: |
@@ -589,10 +647,11 @@ jobs:
           test -f mpv-omniphony.app/Contents/Resources/vulkan/icd.d/MoltenVK_icd.json \
             || { echo "!! MoltenVK ICD not bundled" >&2; exit 1; }
           # The bundled libMoltenVK keeps its brew install id by design (dlopen'd
-          # via the ICD's relative path); exclude it. Any OTHER abs brew path is real.
+          # via the ICD's relative path); exclude it. Any other absolute Homebrew
+          # path, or one into the dependency prefix (the workspace), is real.
           leak=$(find mpv-omniphony.app -type f \( -name '*.dylib' -o -name mpv \) -print0 \
                  | xargs -0 -I{} sh -c 'otool -L "{}" | awk "NR>1{print \$1}"' \
-                 | grep -E '^/(opt/homebrew|usr/local)' \
+                 | grep -E "^(/opt/homebrew|/usr/local|$GITHUB_WORKSPACE)" \
                  | grep -v '/libMoltenVK\.dylib$' | sort -u || true)
           [ -z "$leak" ] || { echo "!! un-bundled absolute references remain:" >&2; echo "$leak" >&2; exit 1; }
           zip -ry "${GITHUB_WORKSPACE}/mpv-omniphony-integration-macos-arm64.zip" mpv-omniphony.app

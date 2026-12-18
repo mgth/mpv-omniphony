@@ -52,6 +52,7 @@ mpv-fork.env            # the fork tags the builds compile (stable and master tr
 scripts/mpv-source.sh        # fetch the pinned fork tag into build/ (both tracks)
 scripts/export-patches.sh    # the fork's delta as patch series (ASIO, then orender)
 scripts/check-abi-header.sh  # the fork's vendored engine header vs. Omniphony's
+scripts/build-fel-deps.sh    # build libdovi, libplacebo and FFmpeg into a prefix (pins: deps-fel/pins-fel.env)
 scripts/build-appimage.sh    # package a built mpv + liborender (+ head-tracker helper) as a Linux AppImage
 scripts/smoke-test-appimage.sh  # run that AppImage in a Fedora container (CI gate)
 meson-options.txt       # canonical `orender` meson feature option
@@ -59,6 +60,7 @@ packaging/PKGBUILD          # Arch package of the stable track (provides/conflic
 packaging/PKGBUILD-fel      # Arch package of the master track with Dolby Vision P7 FEL (pinned fork tag + libplacebo)
 packaging/PKGBUILD-master   # Arch -git package tracking mpv master HEAD
 packaging/libmpv-README.md  # shipped inside the Windows libmpv SDK zip
+.github/actions/deps-*/              # libplacebo, FFmpeg, libdovi for the stable builds, per platform
 .github/workflows/ci.yml             # stable build, loader tests, fork checks
 .github/workflows/build-master.yml   # daily smoke test on mpv master HEAD
 ```
@@ -70,7 +72,7 @@ and no committed patches.
 
 | Track | Fork branch | Based on | Pinned in `mpv-fork.env` as |
 |---|---|---|---|
-| stable | `orender` | the upstream release `MPV_TAG` (`v0.41.0`) | `MPV_FORK_STABLE_TAG` + its commit |
+| stable | `release/0.42` | the upstream release `MPV_TAG` (`v0.42.0`) | `MPV_FORK_STABLE_TAG` + its commit |
 | master | `orender-master` | the upstream master commit `MPV_MASTER_BASE` | `MPV_FORK_MASTER_TAG` + its commit |
 
 - The decoder is
@@ -102,19 +104,66 @@ release attaches the series as `…-patches.tar.gz`.
 
 ## Build (dev)
 
+mpv `v0.42.0` needs **libplacebo >= 7.387.0**, Wayland >= 1.23 and Vulkan
+headers >= 1.4.309. It plays a Dolby Vision profile 7 enhancement layer when
+libplacebo is built with libdovi and FFmpeg has the `dovi_split` bitstream
+filter (FFmpeg >= 9.0): there is no separate build for it any more.
+
 ```sh
-# 1. fetch the pinned fork tag into build/mpv-v0.41.0:
+# 1. fetch the pinned fork tag into build/mpv-v0.42.0:
 scripts/mpv-source.sh stable
 
 # 2. build it (no liborender needed at build time — it is dlopen'd at runtime):
-cd build/mpv-v0.41.0
+cd build/mpv-v0.42.0
 meson setup _b -Dorender=enabled && meson compile -C _b
 ```
+
+On a distribution whose libplacebo, FFmpeg, Wayland and Vulkan headers are
+recent enough (Arch), that is all. Elsewhere, build libplacebo, FFmpeg and
+libdovi first into a prefix, at the releases pinned in
+[`deps-fel/pins-fel.env`](deps-fel/pins-fel.env), and put the prefix first:
+
+```sh
+DEPS_TRACK=stable PREFIX="$PWD/fel-prefix" scripts/build-fel-deps.sh
+export PKG_CONFIG_PATH="$PWD/fel-prefix/lib/pkgconfig:$PWD/fel-prefix/share/pkgconfig:$PKG_CONFIG_PATH"
+export LD_LIBRARY_PATH="$PWD/fel-prefix/lib" PATH="$PWD/fel-prefix/bin:$PATH"
+```
+
+The script builds those three only. On Ubuntu 24.04 two more things are
+missing, and without them mpv still configures but has **no Wayland output
+and no Vulkan** (both features are `auto` in a plain `meson setup`):
+
+- Wayland >= 1.23 with wayland-protocols >= 1.44, and Vulkan headers
+  >= 1.4.309. Build them into the same prefix with the steps "Build Wayland
+  into the prefix" and "Install Vulkan headers >= 1.4.309 into the prefix" of
+  [`.github/actions/deps-linux/action.yml`](.github/actions/deps-linux/action.yml);
+  wayland-protocols installs its `.pc` under `share/pkgconfig`, hence the
+  second entry above. Then pass `-Dwayland=enabled -Dvulkan=enabled`, so that
+  a missing piece fails the configure instead of being left out.
+- the `-dev` packages of the libraries the stable FFmpeg is configured with
+  (first step of the same file, from `libopus-dev` to `liblzma-dev`).
+
+The release builds do all of this on every platform
+(`.github/actions/deps-linux`, `deps-mingw`, `deps-macos`): Ubuntu 24.04
+ships libplacebo 6.338 and FFmpeg 6.1, the MinGW package repository libplacebo
+7.360, and the libplacebo patch of `patches-libplacebo/` is in no release. The
+Linux zip and the AppImage therefore carry libplacebo, FFmpeg, libdovi and the
+Wayland client libraries; the Windows zip and the macOS app carried their
+libraries already.
+
+That FFmpeg replaces the one of Ubuntu, of the MinGW repository and of
+Homebrew. It is configured with every external library of theirs that a
+protocol, a demuxer or a decoder needs (the list, with what each is for, is in
+`scripts/build-fel-deps.sh`), so it plays what they played. It does **not**
+carry their external encoders (x264, x265, LAME, libvpx, SVT-AV1, …) nor
+their filter libraries (zimg, rubberband, vid.stab, libmysofa, …): mpv's
+encoding mode (`--o=`) is left with FFmpeg's native encoders, and
+`--vf=lavfi=[…]` graphs with FFmpeg's built-in filters.
 
 To build fork work that is not tagged yet, point the script at a checkout:
 
 ```sh
-MPV_FORK_URL=/path/to/mpv-fork MPV_SOURCE_REF=orender scripts/mpv-source.sh stable
+MPV_FORK_URL=/path/to/mpv-fork MPV_SOURCE_REF=release/0.42 scripts/mpv-source.sh stable
 ```
 
 Running it (playback, the shared `~/.config/omniphony/config.yaml`, OSC, Studio
@@ -133,7 +182,7 @@ the LGPL build upstream publishes.
 
 ## Shipping a change of the fork
 
-1. Merge it in the fork, on **both** branches: `orender` and
+1. Merge it in the fork, on **both** branches: `release/0.42` and
    `orender-master` carry the same commits on different bases. Keep ASIO
    changes in commits of their own.
 2. Tag the two new heads. The first tags of a player version are
@@ -141,15 +190,15 @@ the LGPL build upstream publishes.
    `.2`, …:
 
    ```sh
-   git tag -a orender-v0.7.0.1 origin/orender -m "orender-v0.7.0.1"
-   git tag -a orender-master-v0.7.0.1 origin/orender-master -m "orender-master-v0.7.0.1"
-   git push origin orender-v0.7.0.1 orender-master-v0.7.0.1
+   git tag -a orender-v0.8.0.1 origin/release/0.42 -m "orender-v0.8.0.1"
+   git tag -a orender-master-v0.8.0.1 origin/orender-master -m "orender-master-v0.8.0.1"
+   git push origin orender-v0.8.0.1 orender-master-v0.8.0.1
    ```
 3. Here, update the tags and their commits in `mpv-fork.env`, in a pull
    request. Its CI builds the stable tag, replays both patch series and checks
    the vendored engine header.
 
-Do not rebase `orender` onto `master`: the stable track stays on the pinned
+Do not rebase `release/0.42` onto `master`: the stable track stays on the pinned
 upstream release. Only `orender-master`, below, follows upstream `master`.
 
 ## Tracking mpv master
@@ -187,6 +236,11 @@ install one.
 
 ## Dolby Vision FEL (experimental)
 
+> **The stable track has this since it moved to mpv `v0.42.0`** (see
+> [Build (dev)](#build-dev)): the stable builds link the same three libraries,
+> at released versions. What follows describes the master track, which existed
+> for this feature while no mpv release had it, and is due to be retired.
+
 Optional support for **Dolby Vision Profile 7 FEL** (Full Enhancement Layer). As
 of 2026-07-01 this is a **native, upstream mpv feature** (no fork, no vendored
 patch): mpv [PR #17932](https://github.com/mpv-player/mpv/pull/17932) is **merged
@@ -213,12 +267,12 @@ libplacebo. So this build links a dedicated prefix **first** on
 `PKG_CONFIG_PATH`, shadowing the system/Martchus libs — until distros ship a
 new-enough libplacebo/ffmpeg (see the exit plan below).
 
-This pairs with the **master-tracking** flow (mpv master + the fork's master tag);
-the pinned `v0.41.0` tree does not have the feature (it will inherit it once mpv
-0.42.0 is released and the stable track rebases onto it).
+This section pairs with the **master-tracking** flow (mpv master + the fork's
+master tag). The stable track, on mpv `v0.42.0`, has the feature too.
 
-Refs come from `deps-fel/pins-fel.env` — now the **canonical upstream master**
-branches (`videolan/libplacebo` and `git.ffmpeg.org/ffmpeg`).
+Refs come from `deps-fel/pins-fel.env`: the **canonical upstream master**
+branches (`videolan/libplacebo` and `git.ffmpeg.org/ffmpeg`) for this track,
+released versions for the stable one (`DEPS_TRACK=stable`).
 
 ```sh
 # 1. build the dependency stack (libplacebo + ffmpeg + libdovi) into a prefix
@@ -291,7 +345,7 @@ liborender, so the combined work is licensed `GPL-3.0-or-later`** (the GPLv2+
 parts under their "or later" option). Full text: [`COPYING`](COPYING).
 
 **Corresponding source (GPLv3 §6):** each release is built from the fork tag
-named in its notes (<https://github.com/mgth/mpv>), which is mpv `v0.41.0`
+named in its notes (<https://github.com/mgth/mpv>), which is mpv `v0.42.0`
 plus the patch series attached to the release, and from `liborender` built
 from Omniphony at the `OMNIPHONY_REF` printed in the same notes
 (<https://github.com/mgth/Omniphony>).

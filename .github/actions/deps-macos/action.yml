@@ -1,0 +1,91 @@
+name: Stable dependency prefix (macOS)
+description: >-
+  Build (or restore) libdovi, libplacebo and FFmpeg at the stable pins of
+  deps-fel/pins-fel.env into $GITHUB_WORKSPACE/fel-prefix, on top of the
+  Homebrew Vulkan-on-Metal stack. Exports DEPS_PREFIX. Needs a Rust toolchain
+  (libdovi) set up before.
+
+runs:
+  using: composite
+  steps:
+    - name: Install build deps (Homebrew)
+      shell: bash
+      run: |
+        brew update
+        # libplacebo and FFmpeg are built from source below, with libdovi and
+        # at the versions the Linux and Windows builds use: do NOT brew-install
+        # them (they would clash on PKG_CONFIG_PATH). molten-vk +
+        # vulkan-loader/-headers give the Vulkan-on-Metal stack libplacebo's
+        # gpu-next path needs on Apple Silicon; cargo-c builds libdovi (so
+        # build-fel-deps.sh skips its own `cargo install cargo-c`).
+        # libbluray/libdvdnav add BD/DVD/ISO playback. opus and dav1d are
+        # what the prefix's FFmpeg is configured with.
+        brew install meson ninja pkg-config cargo-c \
+          libass luajit lcms2 shaderc glslang \
+          molten-vk vulkan-headers vulkan-loader \
+          libbluray libdvdnav libdvdread \
+          opus dav1d xz
+
+    # The prefix's libraries name the Homebrew dylibs they link by absolute
+    # path, and Homebrew is a rolling base: the key follows the installed
+    # versions, so a formula bump rebuilds the prefix instead of leaving it
+    # pointing at files that are gone.
+    - name: Fingerprint the Homebrew base
+      id: base
+      shell: bash
+      run: echo "hash=$(brew list --versions | shasum -a 256 | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
+    - name: Cache the dependency prefix
+      id: depcache
+      uses: actions/cache@v5
+      with:
+        path: fel-prefix
+        key: deps-stable-macos-${{ steps.base.outputs.hash }}-${{ hashFiles('deps-fel/**', 'patches-libplacebo/**', 'scripts/build-fel-deps.sh', '.github/actions/deps-macos/action.yml') }}
+
+    - name: Build libdovi, libplacebo and FFmpeg at the stable pins
+      if: steps.depcache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        # The brew Vulkan/shaderc/lcms must be visible to libplacebo's meson
+        # probes; build-fel-deps.sh prepends its own prefix ahead of these.
+        export PKG_CONFIG_PATH="$(brew --prefix)/lib/pkgconfig:$(brew --prefix vulkan-loader)/lib/pkgconfig:$(brew --prefix shaderc)/lib/pkgconfig:$(brew --prefix lcms2)/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+        DEPS_TRACK=stable \
+        PREFIX="$GITHUB_WORKSPACE/fel-prefix" WORK="$GITHUB_WORKSPACE/fel-work" \
+          bash scripts/build-fel-deps.sh
+
+    - name: Verify the dependency prefix
+      shell: bash
+      run: |
+        . deps-fel/pins-fel.env
+        export PKG_CONFIG_PATH="$GITHUB_WORKSPACE/fel-prefix/lib/pkgconfig:$(brew --prefix)/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+        # The ffmpeg CLI must load the prefix's libavcodec, not a brew one.
+        export DYLD_LIBRARY_PATH="$GITHUB_WORKSPACE/fel-prefix/lib:${DYLD_LIBRARY_PATH:-}"
+        pkg-config --atleast-version="$LIBPLACEBO_STABLE_MIN" libplacebo
+        echo "libplacebo $(pkg-config --modversion libplacebo)"
+        pkg-config --exists dovi
+        ffmpeg="$GITHUB_WORKSPACE/fel-prefix/bin/ffmpeg"
+        # What Homebrew's FFmpeg has and configure only enables on request
+        # (software AV1), and the TLS configure finds on its own. Each
+        # listing is read into a variable first: under pipefail, a grep -q
+        # that stops at its first match can fail the pipe.
+        has() { # has <listing option> <name>...
+          local kind="$1" list name; shift
+          list=$("$ffmpeg" -hide_banner "-$kind")
+          for name in "$@"; do
+            grep -qw -- "$name" <<<"$list" \
+              || { echo "!! FFmpeg has no $name in its $kind" >&2; exit 1; }
+          done
+        }
+        has bsfs      dovi_split
+        has decoders  libdav1d
+        has protocols https
+        # lzma is a plain header check in FFmpeg's configure, and Homebrew is
+        # not on the compiler's default path: build-fel-deps.sh points it at
+        # Homebrew's xz. Silently absent otherwise.
+        deps=$(otool -L "$GITHUB_WORKSPACE"/fel-prefix/lib/libavcodec.dylib)
+        grep -q 'liblzma' <<<"$deps" \
+          || { echo "!! FFmpeg was built without lzma" >&2; exit 1; }
+
+    - name: Export DEPS_PREFIX
+      shell: bash
+      run: echo "DEPS_PREFIX=$GITHUB_WORKSPACE/fel-prefix" >> "$GITHUB_ENV"
